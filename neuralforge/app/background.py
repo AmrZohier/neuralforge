@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import suppress
 
 from PySide6.QtCore import QObject, QThreadPool, Signal
 
@@ -25,9 +26,11 @@ class _Task(QObject):
         try:
             result = self._work()
         except Exception as e:  # whatever went wrong, the user should read it rather than wait forever
-            self._failed.emit(str(e) or type(e).__name__)
+            report, result = self._failed, str(e) or type(e).__name__
         else:
-            self._done.emit(result)
+            report = self._done
+        with suppress(RuntimeError):  # the app was closed in the meantime
+            report.emit(result)
 
     def _finish(self, result: object) -> None:
         _running.discard(self)

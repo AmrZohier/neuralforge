@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton
+from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QPushButton
 
 from neuralforge.app import papers_page
 from neuralforge.app.window import MainWindow
@@ -67,7 +67,7 @@ def test_first_run_from_data_to_result(app, open_window, shapes_csv):
     wait(app, lambda: window.data_page._columns.rowCount() == 5)
 
     click(window.data_page, "Train on this")
-    editors = window.new_page._editors
+    editors = window.new_page.form.editors
     assert editors["target"].currentText() == "shape"
     editors["device"].setCurrentText("cpu")
     editors["epochs"].setValue(3)
@@ -80,9 +80,11 @@ def test_first_run_from_data_to_result(app, open_window, shapes_csv):
     wait(app, lambda: state(window) == "finished")
     window.tick()
     assert "After 3 epochs" in window.run_page._now.text()
-    assert window.list.item(0).text() == "shapes shape"
     results = window.run_page._results
     assert "Accuracy, test set" in [results.item(r, 0).text() for r in range(results.rowCount())]
+    assert not window._now.isVisible()  # its page is open, so there is nothing left to point at
+    click(window.run_page, "Trainings")
+    assert window.pages.currentWidget() is window.runs_page and window.runs_page.list.item(0).text() == "shapes shape"
 
 
 def test_training_survives_closing_the_app_and_can_be_stopped_and_resumed(app, open_window, workspace, shapes_csv):
@@ -94,6 +96,7 @@ def test_training_survives_closing_the_app_and_can_be_stopped_and_resumed(app, o
     first.deleteLater()
 
     window = open_window()
+    window.show_run(run)
     wait(app, lambda: window.run_page._history.stages and window.run_page._history.stages[0].finished)
     click(window.run_page, "Stop")
     wait(app, lambda: state(window) == "stopped")
@@ -105,9 +108,10 @@ def test_training_survives_closing_the_app_and_can_be_stopped_and_resumed(app, o
 
 def test_hint_button_fills_in_the_fix(app, open_window, workspace, shapes_csv):
     workspace.add_dataset(shapes_csv)
-    workspace.create_run("table", {"dataset": "shapes", "target": "shape", "optimizer": "sgd", "learning_rate": 10.0, "grad_clip": 0.0,
+    run = workspace.create_run("table", {"dataset": "shapes", "target": "shape", "optimizer": "sgd", "learning_rate": 10.0, "grad_clip": 0.0,
                                    "weight_decay": 10.0, "device": "cpu"}, name="boom")
     window = open_window()
+    window.show_run(run)
     wait(app, lambda: state(window) == "failed")
     window.tick()
     click(window.run_page, "Set up a run with this fix")
@@ -120,7 +124,8 @@ def test_repeating_queues_one_run_per_seed(app, open_window, workspace, shapes_c
     workspace.add_dataset(shapes_csv)
     window = open_window()
     window._timer.stop()
-    window.new_page._editors["epochs"].setValue(1)
+    window.show_new_run()
+    window.new_page.form.editors["epochs"].setValue(1)
     window.new_page._repeats.setValue(3)
     click(window.new_page, "Start training")
     assert [r.info["settings"]["seed"] for r in reversed(workspace.runs())] == [0, 1, 2]
@@ -138,8 +143,9 @@ def test_template_recipe_works(tmp_path):
 
 
 def test_the_pictures_can_be_watched_and_replayed(app, open_window, workspace):
-    workspace.create_seeds("puzzle", PUZZLE, [0], "puzzle")
+    run, = workspace.create_seeds("puzzle", PUZZLE, [0], "puzzle")
     window = open_window()
+    window.show_run(run)
     wait(app, lambda: state(window) == "finished")
     window.tick()
     watch = window.run_page._watch
@@ -155,10 +161,11 @@ def test_the_pictures_can_be_watched_and_replayed(app, open_window, workspace):
 def test_settings_that_do_nothing_are_hidden(app, open_window, workspace):
     window = open_window()
     window.show_new_run(recipe="puzzle")
-    editors = window.new_page._editors
-    assert editors["codebook"].isVisibleTo(window) and not editors["fair_match"].isVisibleTo(window)
-    editors["model"].setCurrentText("tokens")
-    assert not editors["codebook"].isVisibleTo(window) and editors["fair_match"].isVisibleTo(window)
+    form = window.new_page.form
+    hidden = lambda: {name for name in ("codebook", "fair_match") if form.editors[name].parentWidget().isHidden()}
+    assert hidden() == {"fair_match"}
+    form.editors["model"].setCurrentText("tokens")
+    assert hidden() == {"codebook"}
 
 
 def test_from_comparison_to_paper(app, open_window, workspace, monkeypatch):
@@ -174,7 +181,8 @@ def test_from_comparison_to_paper(app, open_window, workspace, monkeypatch):
     page = window.papers_page
     assert window.pages.currentWidget() is page and len(page._chosen()) == 2
     window._timer.stop()
-    click(page, "Train 2 more")
+    page._save_seeds(2)
+    click(page, "Train all 2")
     assert sum(r.status["state"] == "queued" for r in workspace.runs()) + sum(r.status["state"] in ("starting", "running") for r in workspace.runs()) == 2
 
     writing = page.writing
@@ -187,3 +195,40 @@ def test_from_comparison_to_paper(app, open_window, workspace, monkeypatch):
     writing.editor.insertPlainText("Typed last. ")
     window.close()
     assert "Typed last." in papers(workspace)[0].text("Results")
+
+
+def test_a_paper_is_planned_before_anything_is_trained(app, open_window, workspace, monkeypatch):
+    window = open_window()
+    window._timer.stop()
+    monkeypatch.setattr(papers_page.QInputDialog, "getText", lambda *args: ("Sudoku", True))
+    click(window, "Papers")
+    page = window.papers_page
+    click(page, "Start a paper")
+    page._question.setText("Does NCM solve Sudoku with fewer rounds?")
+    page._save_question()
+    click(page, "Choose models")
+    chooser = page.choosing
+    chooser._recipe.setCurrentIndex(chooser._recipe.findData("puzzle"))
+    chooser._another_recipe()
+    chooser._task.editors["puzzle"].setCurrentText("sudoku4")
+    for name in ("NCM", "Token by token"):
+        next(b for b in chooser.findChildren(QCheckBox) if b.accessibleName() == name).setChecked(True)
+    click(chooser, "Done")
+    assert [m.name for m in page._chosen()] == ["NCM", "Token by token"]
+    assert all(m.settings["puzzle"] == "sudoku4" for m in page._chosen()) and not workspace.runs()
+    assert page.plan._trainings_title.text() == "0 of 6 trainings done"
+
+    monkeypatch.setattr(workspace, "start_next", lambda: None)
+    click(page, "Train all 6")
+    assert [r.status["state"] for r in workspace.runs()] == ["queued"] * 6
+    assert {r.info["settings"]["puzzle"] for r in workspace.runs()} == {"sudoku4"}
+    assert page.plan._next_title.text() == "Your models are training"
+
+
+def test_the_result_of_a_training_waits_on_every_page_until_it_is_seen(app, open_window, workspace):
+    workspace.create_seeds("puzzle", PUZZLE, [0], "puzzle")
+    window = open_window()
+    wait(app, lambda: window._now._look.text() == "See why")
+    assert window._now.isVisible() and "puzzle is finished" in window._now._name.text()
+    click(window, "See why")
+    assert window.pages.currentWidget() is window.run_page and not window._now.isVisible()

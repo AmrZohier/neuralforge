@@ -8,6 +8,7 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
 from ..workspace import Workspace
+from .style import apply_style
 from .window import MainWindow
 
 
@@ -17,6 +18,7 @@ def main() -> int:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("NeuralForge")
     app = QApplication(sys.argv)
     app.setApplicationName("NeuralForge")
+    apply_style(app)  # before any text is made, because it sets the font
     workspace = Workspace()
     window = MainWindow(workspace, QSettings(str(workspace.root / "window.ini"), QSettings.Format.IniFormat))
     window.show()

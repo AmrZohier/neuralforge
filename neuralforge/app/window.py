@@ -1,65 +1,102 @@
-"""The main window: runs on the left, one page on the right."""
+"""The main window: where to go on the left, with what is training now under it, and one page on the right."""
 from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QFile, QModelIndex, QRect, QSettings, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QGuiApplication, QKeySequence, QPainter, QPalette
-from PySide6.QtWidgets import (QApplication, QGridLayout, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
-                               QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
+from PySide6.QtCore import QFile, QSettings, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QMainWindow, QMessageBox, QProgressBar, QStackedWidget, QVBoxLayout, QWidget
 
-from ..hints import format_metric, metric_name
+from ..coach import Moment
+from ..history import History
 from ..recipe import load_recipes
 from ..workspace import ACTIVE, RunRecord, Workspace
+from .coach_panel import Coach
 from .compare_page import ComparePage
 from .data_page import DataPage
 from .new_run_page import NewRunPage
 from .papers_page import PapersPage
 from .run_page import RunPage
-from .theme import GLYPHS, app_icon, glyph_font, icon, theme
-from .widgets import label, recolour
+from .runs_page import RunsPage
+from .style import apply_style
+from .theme import app_icon, theme
+from .widgets import button, label, panel, recolour, show_icon
 
 REFRESH_MS = 700
-STATE = Qt.ItemDataRole.UserRole + 1
-DETAIL = Qt.ItemDataRole.UserRole + 2
-STATE_COLOURS = {"running": "tip", "starting": "tip", "finished": "good", "failed": "problem"}
+NEWS = ("surprise", "problem", "warning")  # worth flashing the taskbar for
 
 
-class RunDelegate(QStyledItemDelegate):
-    """Two lines per run: its name, then its state or score."""
+class NowTraining(QWidget):
+    """What is training, how far it is and the last thing the coach noticed, in view on every page. The result of the last
+    training stays until the user has looked at it."""
 
-    def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:
-        return QSize(0, 52)
+    open = Signal(object)
 
-    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
-        box = QStyleOptionViewItem(option)
-        self.initStyleOption(box, index)
-        name, box.text = box.text, ""
-        box.widget.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, box, painter, box.widget)
-        t, state = theme(), index.data(STATE)
-        area: QRect = option.rect.adjusted(14, 7, -10, -7)
-        painter.save()
-        painter.setPen(QColor(getattr(t, STATE_COLOURS.get(state, "muted"))))
-        painter.setFont(glyph_font(16))
-        painter.drawText(QRect(area.left(), area.top(), 20, area.height()), Qt.AlignmentFlag.AlignVCenter, chr(GLYPHS[state]))
-        text = area.adjusted(28, 0, 0, 0)
-        for font_weight, pen, words, align in ((QFont.Weight.DemiBold, box.palette.color(QPalette.ColorRole.Text), name, Qt.AlignmentFlag.AlignTop),
-                                               (QFont.Weight.Normal, QColor(t.muted), index.data(DETAIL), Qt.AlignmentFlag.AlignBottom)):
-            font = QFont(option.font)
-            font.setWeight(font_weight)
-            painter.setFont(font)
-            painter.setPen(pen)
-            painter.drawText(text, align, painter.fontMetrics().elidedText(words, Qt.TextElideMode.ElideRight, text.width()))
-        painter.restore()
+    def __init__(self, coach: Coach):
+        super().__init__()
+        self._coach = coach
+        self._run: RunRecord | None = None
+        self._history: History | None = None
+        self._told: set[str] = set()
+        self._before = ""  # how the training before this one ended
+        box, column = panel(spacing=6, margin=12)
+        self._name = label(bold=True, wrap=True)
+        self._bar = QProgressBar()
+        self._bar.setTextVisible(False)
+        self._said = label(size=-0.5, muted=True, wrap=True)
+        self._said.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self._said.setMinimumHeight(2 * self._said.fontMetrics().lineSpacing())  # so the card doesn't jump when the words change
+        self._waiting = label(size=-0.5, muted=True)
+        for widget in (self._name, self._bar, self._said, self._waiting):
+            column.addWidget(widget)
+        self._look = button("Watch", lambda: self.open.emit(self._run))
+        column.addWidget(self._look)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(box)
 
+    def refresh(self, runs: list[RunRecord]) -> None:
+        run = next((r for r in runs if r.status["state"] in ACTIVE), None)
+        live = run is not None
+        if not run and self._run:
+            run = next((r for r in runs if r.id == self._run.id), None)
+        self.setVisible(run is not None)
+        if not run:
+            self._run = None
+            return
+        if not self._run or self._run.id != run.id:
+            ended = self._notice(runs) if self._run else []
+            self._before = f"{self._run.name}: {ended[0].title}" if ended else ""
+            self._run, self._history, self._told = run, History(run.folder), set()
+        found = self._notice(runs)
+        self._coach.explain(run, self._history, found, gpu_busy=live)
+        self._name.setText(run.name if live else f"{run.name} is {run.status['state']}")
+        self._look.setText("Watch" if live else "See why")
+        self._said.setText(found[0].title if found else self._before or "Just started")
+        stage = self._history.stages[-1] if self._history.stages else None
+        self._bar.setVisible(live)
+        self._bar.setRange(0, 1000 if stage else 0)
+        if stage:
+            self._bar.setValue(round(1000 * stage.progress / stage.epochs))
+        waiting = sum(r.status["state"] == "queued" for r in runs)
+        self._waiting.setText(f"{waiting} more waiting")
+        self._waiting.setVisible(bool(waiting))
 
-def summary(status: dict) -> str:
-    """The second line for a run in the list."""
-    if status["state"] != "finished":
-        return {"queued": "Waiting", "starting": "Starting", "running": "Training", "stopped": "Stopped", "failed": "Failed"}[status["state"]]
-    final = status.get("final", {})
-    key = next((k for k in ("test_accuracy", "test_r2", "test_solved", *final) if k in final), None)
-    return f"{metric_name(key)} {format_metric(key, final[key])}" if key else "Finished"
+    def seen(self, run: RunRecord) -> None:
+        """The user opened a run. If it had ended, the card has done its job."""
+        if self._run and self._run.id == run.id and run.status["state"] not in ACTIVE:
+            self._run = None
+            self.hide()
+
+    def _notice(self, runs: list[RunRecord]) -> list[Moment]:
+        """What the coach sees in the run on the card. Flashes the taskbar when there is news in it."""
+        self._history.refresh()
+        found = self._coach.moments(self._run, self._history, runs)
+        news = {m.id for m in found if m.level in NEWS}
+        if news - self._told:
+            self._told |= news
+            QApplication.alert(self.window())
+        return found
 
 
 class MainWindow(QMainWindow):
@@ -73,45 +110,36 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(980, 640)
         recipes, self.problems = load_recipes()
 
-        self._new = QPushButton("New run")
+        self._new = button("New training", lambda: self.show_new_run(), kind="primary")
         self._new.setShortcut(QKeySequence.StandardKey.New)
-        self._new.clicked.connect(lambda: self.show_new_run())
-        self._data = QPushButton("Data")
-        self._data.clicked.connect(self.show_data)
-        self._compare = QPushButton("Compare")
-        self._compare.clicked.connect(self.show_compare)
-        self._papers = QPushButton("Papers")
-        self._papers.clicked.connect(self.show_papers)
-        self.list = QListWidget()
-        self.list.setItemDelegate(RunDelegate(self.list))
-        self.list.setAccessibleName("Runs")
-        self.list.setFrameShape(QListWidget.Shape.NoFrame)
-        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.list.itemClicked.connect(self._open_item)
-        self.list.currentItemChanged.connect(lambda item: item and self._open_item(item))
-
-        buttons = QGridLayout()
-        for i, button in enumerate((self._new, self._data, self._compare, self._papers)):
-            buttons.addWidget(button, i // 2, i % 2)
+        self._places = {"runs": button("Trainings", self.show_runs, kind="nav"), "paper": button("Papers", self.show_papers, kind="nav"),
+                        "compare": button("Compare", self.show_compare, kind="nav"), "data": button("Data", self.show_data, kind="nav")}
+        self.coach = Coach(recipes)
+        self._now = NowTraining(self.coach)
         side = QWidget()
-        side.setFixedWidth(270)
+        side.setObjectName("side")
+        side.setFixedWidth(224)
         column = QVBoxLayout(side)
-        column.setContentsMargins(12, 20, 0, 12)
-        column.setSpacing(12)
-        column.addLayout(buttons)
-        column.addWidget(label("Runs", muted=True))
-        column.addWidget(self.list, 1)
+        column.setContentsMargins(12, 24, 12, 12)
+        column.setSpacing(4)
+        column.addWidget(self._new)
+        column.addSpacing(12)
+        for place in self._places.values():
+            place.setCheckable(True)
+            column.addWidget(place)
+        column.addStretch()
         if self.problems:
-            warning = label("Some recipes couldn't be loaded:\n" + "\n".join(self.problems), muted=True, wrap=True)
-            column.addWidget(warning)
+            column.addWidget(label("Some recipes couldn't be loaded:\n" + "\n".join(self.problems), muted=True, wrap=True))
+        column.addWidget(self._now)
 
+        self.runs_page = RunsPage(recipes)
         self.compare_page = ComparePage(workspace, recipes)
         self.papers_page = PapersPage(workspace, recipes)
-        self.run_page = RunPage(recipes, explain=settings.value("explain", True, type=bool))
+        self.run_page = RunPage(recipes, self.coach, explain=settings.value("captions", False, type=bool))
         self.new_page = NewRunPage(workspace, recipes)
         self.data_page = DataPage(workspace)
         self.pages = QStackedWidget()
-        for page in (self.run_page, self.new_page, self.data_page, self.compare_page, self.papers_page):
+        for page in (self.runs_page, self.run_page, self.new_page, self.data_page, self.compare_page, self.papers_page):
             self.pages.addWidget(page)
         whole = QWidget()
         layout = QHBoxLayout(whole)
@@ -121,6 +149,13 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.pages, 1)
         self.setCentralWidget(whole)
 
+        self._now.open.connect(self.show_run)
+        self.runs_page.open_run.connect(self.show_run)
+        self.runs_page.new_run.connect(lambda: self.show_new_run())
+        self.run_page.back.connect(self.show_runs)
+        self.run_page.show_other.connect(self.show_run)
+        self.papers_page.open_run.connect(self.show_run)
+        self.papers_page.add_data.connect(self._add_data_for_run)
         self.run_page.stop.connect(self._act(workspace.stop))
         self.run_page.resume.connect(self._act(workspace.requeue))
         self.run_page.copy.connect(self._copy_run)
@@ -139,10 +174,8 @@ class MainWindow(QMainWindow):
         self._restyle()
 
         self.tick()
-        if self.list.count():
-            self.list.setCurrentRow(0)
-        elif workspace.datasets:
-            self.show_new_run()
+        if workspace.runs() or workspace.datasets:
+            self.show_runs()
         else:
             self.show_data()
         if geometry := settings.value("geometry"):
@@ -153,26 +186,31 @@ class MainWindow(QMainWindow):
         self._timer.start()
 
     # ---- pages
+    def _go(self, page: QWidget, place: str = "") -> None:
+        for name, widget in self._places.items():
+            widget.setChecked(name == place)
+        self.pages.setCurrentWidget(page)
+
     def show_new_run(self, **prefill) -> None:
-        self._leave_list()
         self.new_page.open(**prefill)
-        self.pages.setCurrentWidget(self.new_page)
+        self._go(self.new_page)
+
+    def show_runs(self) -> None:
+        self.runs_page.refresh(self._workspace.runs())
+        self._go(self.runs_page, "runs")
 
     def show_data(self) -> None:
-        self._leave_list()
         self.data_page.reload()
-        self.pages.setCurrentWidget(self.data_page)
+        self._go(self.data_page, "data")
 
     def show_compare(self) -> None:
-        self._leave_list()
         self.compare_page.refresh(self._workspace.runs())
-        self.pages.setCurrentWidget(self.compare_page)
+        self._go(self.compare_page, "compare")
 
     def show_papers(self) -> None:
-        self._leave_list()
         self.papers_page.refresh(self._workspace.runs())
         self.papers_page.reload()
-        self.pages.setCurrentWidget(self.papers_page)
+        self._go(self.papers_page, "paper")
 
     def _start_paper(self, method_keys: list[str]) -> None:
         self.show_papers()
@@ -180,49 +218,24 @@ class MainWindow(QMainWindow):
 
     def show_run(self, run: RunRecord) -> None:
         if not (self.run_page.run and self.run_page.run.id == run.id):
-            self.run_page.show_run(run)
-        self.pages.setCurrentWidget(self.run_page)
-
-    def _leave_list(self) -> None:
-        self.list.setCurrentItem(None)
-        self.list.clearSelection()
-
-    def _open_item(self, item: QListWidgetItem) -> None:
-        self.show_run(item.data(Qt.ItemDataRole.UserRole))
+            self.run_page.show_run(run, self._workspace.runs())
+        self._now.seen(run)
+        self._go(self.run_page, "runs")
 
     # ---- keeping up with the runs
     def tick(self) -> None:
         self._workspace.start_next()
         runs = self._workspace.runs()
-        if [r.id for r in runs] != [self.list.item(i).data(Qt.ItemDataRole.UserRole).id for i in range(self.list.count())]:
-            self._rebuild_list(runs)
-        for i, run in enumerate(runs):
-            status, item = run.status, self.list.item(i)
-            item.setData(STATE, status["state"])
-            item.setData(DETAIL, summary(status))
-            item.setToolTip(run.name)
-            if self._states.get(run.id) in ACTIVE and status["state"] in ("finished", "failed"):
-                QApplication.alert(self)
-            self._states[run.id] = status["state"]
+        states = {r.id: r.status["state"] for r in runs}
+        if any(self._states.get(i) in ACTIVE and state in ("finished", "failed") for i, state in states.items()):
+            QApplication.alert(self)
+        self._states = states
+        self._now.refresh(runs)
         page = self.pages.currentWidget()
-        if page is self.run_page:
-            page.refresh()
-        elif page in (self.compare_page, self.papers_page):
+        if page in (self.runs_page, self.run_page, self.compare_page, self.papers_page):
             page.refresh(runs)
-
-    def _rebuild_list(self, runs: list[RunRecord]) -> None:
-        current = self.list.currentItem()
-        chosen = current.data(Qt.ItemDataRole.UserRole).id if current else None
-        self.list.blockSignals(True)
-        self.list.clear()
-        for run in runs:
-            item = QListWidgetItem(run.name, self.list)
-            item.setData(Qt.ItemDataRole.UserRole, run)
-            item.setData(STATE, "queued")
-            item.setData(DETAIL, "")
-            if run.id == chosen:
-                self.list.setCurrentItem(item)
-        self.list.blockSignals(False)
+        if page is self.run_page and page.run:
+            self._now.seen(page.run)
 
     # ---- actions
     def _act(self, action):
@@ -240,8 +253,7 @@ class MainWindow(QMainWindow):
 
     def _runs_created(self, runs: list[RunRecord]) -> None:
         self.tick()
-        ids = [self.list.item(i).data(Qt.ItemDataRole.UserRole).id for i in range(self.list.count())]
-        self.list.setCurrentRow(ids.index(runs[0].id))
+        self.show_run(runs[0])
 
     def _delete_run(self, run: RunRecord) -> None:
         answer = QMessageBox.question(self, "Move to the Recycle Bin?", f"Move {run.name!r}, with its charts and trained model, to the "
@@ -253,10 +265,7 @@ class MainWindow(QMainWindow):
             return
         self.run_page.run = None
         self.tick()
-        if self.list.count():
-            self.list.setCurrentRow(0)
-        else:
-            self.show_new_run()
+        self.show_runs()
 
     def _add_data_for_run(self) -> None:
         self.show_data()
@@ -264,10 +273,10 @@ class MainWindow(QMainWindow):
 
     # ---- window
     def _restyle(self) -> None:
-        self._new.setIcon(icon("add"))
-        self._data.setIcon(icon("data"))
-        self._compare.setIcon(icon("compare"))
-        self._papers.setIcon(icon("paper"))
+        apply_style(QApplication.instance())
+        show_icon(self._new, "add", theme().on_accent)
+        for name, place in self._places.items():
+            show_icon(place, name)
         recolour(self)
         for page in (self.run_page, self.compare_page, self.papers_page):
             page.restyle()
@@ -285,5 +294,5 @@ class MainWindow(QMainWindow):
         self.papers_page.save()
         self.papers_page.writing.stop_ai()
         self._settings.setValue("geometry", self.saveGeometry())
-        self._settings.setValue("explain", self.run_page.explaining)
+        self._settings.setValue("captions", self.run_page.explaining)
         super().closeEvent(event)

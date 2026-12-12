@@ -20,6 +20,9 @@ def _patiently(action):
 
 
 def replace(temp: Path, target: Path) -> None:
+    """Swap in a finished file. It is forced onto the disk first, or a power cut could leave the new file full of zeros."""
+    with temp.open("rb+") as f:
+        os.fsync(f.fileno())
     _patiently(lambda: os.replace(temp, target))
 
 

@@ -22,11 +22,13 @@ To try it without data of your own, pick the **Puzzles (NCM)** recipe, which mak
 
 ## What it does
 
-- **Shows the model learning.** "Watch it learn" shows the model's answers on real examples, the map it draws of your data, what it
+- **Shows the model learning.** **Watch** shows the model's answers on real examples, the map it draws of your data, what it
   mixes up, and which layers are still changing. It updates live, and you can replay the whole run afterwards.
-- **Explains training while it happens.** Every setting and chart says what it means. Hints point out overfitting, exploding loss, a
-  model that isn't learning, misleading accuracy, possible data leakage and more. Each one shows the numbers it is based on, and can
-  set up a new run with the fix filled in.
+- **Has a coach that watches.** It speaks up when something happens: the model starts to learn, suddenly improves, falls behind an
+  earlier one, overfits, or stops improving. When a training ends, it compares it with your most similar earlier model, names what you
+  changed, and says whether the gap could be luck. It also points out problems and can set up a run with the fix filled in.
+- **Explains why, in plain words.** A small AI on your own computer adds its best guess at the reason, marked as a guess, and answers
+  your questions about a training. What happened always comes from the measurements, never from the AI.
 - **Keeps scores honest.** Rows are split into training, validation and test sets first, and preprocessing is learned from the
   training rows only. The test set is scored once, at the end.
 - **Repeats and resumes exactly.** The same settings and seed give the same scores, on the GPU too, and a stopped run that is
@@ -36,12 +38,14 @@ To try it without data of your own, pick the **Puzzles (NCM)** recipe, which mak
 - **Compares models fairly.** Runs that differ only in their seed count as one model. Compare shows the average, how sure it is, and
   whether a gap is more than luck. It warns when models were not scored on the same test.
 - **Makes paper figures.** PDF and PNG figures, LaTeX and CSV tables, from one button.
+- **Plans papers before anything is trained.** Choose the problem and the models to compare, ready-made or your own. The paper then
+  queues the trainings and shows how many are done and how long the rest will take.
 - **Keeps track of papers.** A paper works out what is left from your runs: missing seeds, parts of the method nobody has tested,
-  figures and text that no longer match the results. It tells you where you were when you come back, and can queue the runs it asks for.
+  figures and text that no longer match the results. It tells you where you were when you come back.
 - **Helps with the first draft.** Experiments, Results and Limitations can be drafted from the runs without AI. For the rest, a small
   AI on your own computer can suggest text. Numbers that are not in your results are pointed out. Its claims are yours to check.
 
-The AI is optional and needs [Ollama](https://ollama.com) with a small model: `ollama pull qwen3:4b-instruct` (2.5 GB). Nothing you
+The AI is optional. The app starts it when it is needed. It needs [Ollama](https://ollama.com) with a small model: `ollama pull qwen3:4b-instruct` (2.5 GB). Nothing you
 write leaves your computer.
 
 ## Make your own recipe
@@ -64,7 +68,7 @@ before it.
 | `neuralforge/papers.py`, `draft.py`, `assistant.py` | What is left to do, first drafts, and the local AI |
 | `neuralforge/figures.py`, `tables.py` | Files for papers |
 | `neuralforge/workspace.py`, `worker.py` | Datasets, the queue, and one process per run |
-| `neuralforge/history.py`, `hints.py` | Reading a run's measurements, and what to say about them |
+| `neuralforge/history.py`, `hints.py`, `coach.py` | Reading a run's measurements, what needs fixing, and what happened and why |
 | `neuralforge/app/` | The window |
 | `workspace/` | Your datasets list and runs (not in Git) |
 | `legacy/` | The earlier web version, kept for reference. Nothing uses it. |

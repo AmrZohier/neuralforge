@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
-from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QListWidget, QListWidgetItem, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QListWidget, QListWidgetItem, QSizePolicy, QVBoxLayout, QWidget)
 
 from ..compare import (Method, cautions, differences, learning_curve, main_metric, methods, same_test, shared_metrics, verdicts)
 from ..draft import save_comparison
@@ -16,7 +16,7 @@ from ..workspace import RunRecord, Workspace
 from .background import in_background
 from .charts import Chart, Line
 from .theme import series_colour, theme
-from .widgets import empty, fill, label, scrolling, simple_table
+from .widgets import button, empty, fill, label, scrolling, simple_table
 
 ROW = 40
 KEY = Qt.ItemDataRole.UserRole
@@ -29,7 +29,6 @@ class MethodList(QListWidget):
 
     def __init__(self):
         super().__init__()
-        self.setFrameShape(QListWidget.Shape.NoFrame)
         self.setAccessibleName("Models")
         self.setWordWrap(True)
         self.setSpacing(2)
@@ -118,15 +117,12 @@ class ComparePage(QWidget):
         self._metric = QComboBox()
         self._metric.setAccessibleName("Score to compare")
         self._metric.currentIndexChanged.connect(self._draw)
-        self._save = QPushButton("Save figures and tables")
-        self._save.setToolTip("PDF and PNG figures, with LaTeX and CSV tables")
-        self._save.clicked.connect(self._save_figures)
-        self._paper = QPushButton("Start a paper with these")
-        self._paper.clicked.connect(lambda: self.start_paper.emit(list(self._picked)))
+        self._save = button("Save figures and tables", self._save_figures, tip="PDF and PNG figures, with LaTeX and CSV tables")
+        self._paper = button("Start a paper with these", lambda: self.start_paper.emit(list(self._picked)), kind="primary")
         top = QHBoxLayout()
-        top.addWidget(label("Compare", size=8, bold=True), 1)
-        for button in (self._save, self._paper):
-            top.addWidget(button, alignment=Qt.AlignmentFlag.AlignTop)
+        top.addWidget(label("Compare", size=9, bold=True), 1)
+        for widget in (self._save, self._paper):
+            top.addWidget(widget, alignment=Qt.AlignmentFlag.AlignTop)
 
         self._verdicts = label(size=1, wrap=True)
         self._cautions = label(muted=True, wrap=True)
@@ -161,8 +157,8 @@ class ComparePage(QWidget):
         body.addWidget(self._results, 1)
         body.addWidget(self._nothing, 1)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 20, 16, 12)
-        layout.setSpacing(12)
+        layout.setContentsMargins(32, 24, 20, 12)
+        layout.setSpacing(16)
         layout.addLayout(top)
         layout.addLayout(body, 1)
 

@@ -61,7 +61,7 @@ class _Tail:
             new = f.read()
         new = new[:new.rfind(b"\n") + 1]  # the last line may still be half written
         self._size += len(new)
-        return replaced, [json.loads(line) for line in new.splitlines()]
+        return replaced, [json.loads(line) for line in new.splitlines() if line.strip(b"\0")]
 
 
 class Recording:

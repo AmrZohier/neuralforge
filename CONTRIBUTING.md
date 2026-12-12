@@ -11,9 +11,13 @@ Rules worth knowing:
 - **Resume is exact.** Anything random in the trainer has to survive a checkpoint. `tests/test_trainer.py` guards this.
 - **A hint shows its evidence.** New rules in `hints.py` quote the numbers they are based on, say what they mean in plain words, and
   get a made-up run in `tests/test_hints.py`.
+- **The coach finds, the AI only words.** `coach.py` decides what happened from the numbers. The AI may suggest a reason, and an answer
+  with a number that isn't in the facts is thrown away. When luck could explain a result, the AI isn't asked for a reason.
 - **Pictures never change the training.** A stage's `watch` returns pictures from `pictures.py`. The app, the replay and the paper
   figures all draw the same data, so a new kind of picture needs drawing in both `app/picture_view.py` and `figures.py`.
 - **Settings describe themselves.** `without=` names the value that switches a part of the method off, so papers can ask for that test.
-  `only_if=` hides a setting when it does nothing. `Recipe.hints` adds advice only that recipe can give.
+  `only_if=` hides a setting when it does nothing. `main=True` keeps a setting in view; the rest
+  wait under "More settings". `Recipe.models` lists starting points, and `Recipe.hints` adds advice only that recipe can give.
 - **A paper's to-do list is never stored.** `papers.py` works it out from the runs, figures and text each time.
-- **Colours and icons** come from `neuralforge/app/theme.py`, so light and dark both work.
+- **Colours and icons** come from `neuralforge/app/theme.py`, and the look of buttons, panels and lists from `app/style.py`, so light and
+  dark both work. A page has one `primary` button. Anything that isn't needed at first goes in a `Fold`.

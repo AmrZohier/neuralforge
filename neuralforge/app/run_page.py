@@ -1,59 +1,23 @@
-"""One run: what is happening, the charts, the hints, and the results."""
+"""One training: what is happening, the pictures and charts, the results, and the coach next to it."""
 from __future__ import annotations
 
 import time
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QMenu, QMessageBox, QProgressBar, QPushButton, QSizePolicy, QTabWidget, QToolButton,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QMenu, QMessageBox, QProgressBar, QTabWidget, QToolButton, QVBoxLayout, QWidget
 
-from ..hints import METRIC_HELP, Hint, advise, explain_now, format_metric, metric_name
+from ..compare import methods
+from ..hints import METRIC_HELP, advise, explain_now, format_metric, metric_name
 from ..history import History, StageHistory
 from ..recipe import Recipe, label_of
 from ..workspace import ACTIVE, RunRecord
 from .background import in_background
 from .charts import Chart, draw_stage
-from .theme import GLYPHS, glyph_font, icon, theme
+from .coach_panel import Coach, CoachPanel
+from .theme import icon
 from .watch_tab import WatchTab
-from .widgets import colour, empty, fill, label, line, scrolling, simple_table
-
-
-def duration(seconds: float) -> str:
-    seconds = int(seconds)
-    if seconds < 60:
-        return f"{seconds} s"
-    if seconds < 3600:
-        return f"{seconds // 60} min {seconds % 60} s"
-    return f"{seconds // 3600} h {seconds % 3600 // 60} min"
-
-
-class HintView(QWidget):
-    def __init__(self, hint: Hint, try_fix):
-        super().__init__()
-        mark = label(chr(GLYPHS[hint.level]))
-        mark.setFont(glyph_font(18))
-        mark.setAlignment(Qt.AlignmentFlag.AlignTop)
-        mark.setAccessibleName(hint.level)
-        colour(mark, getattr(theme(), hint.level))
-
-        text = QVBoxLayout()
-        text.setSpacing(6)
-        text.addWidget(label(hint.title, size=1, bold=True, wrap=True))
-        text.addWidget(label(hint.seen, wrap=True))
-        text.addWidget(label(hint.why, muted=True, wrap=True))
-        if hint.todo:
-            text.addWidget(label(hint.todo, wrap=True))
-        if hint.changes:
-            button = QPushButton("Set up a run with this fix")
-            button.clicked.connect(lambda: try_fix(hint.changes))
-            text.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 12, 12, 12)
-        layout.setSpacing(10)
-        layout.addWidget(mark)
-        layout.addLayout(text, 1)
+from .widgets import button, duration, fill, label, scrolling, show_icon, simple_table
 
 
 class RunPage(QWidget):
@@ -62,55 +26,55 @@ class RunPage(QWidget):
     copy = Signal(object, dict)  # run, changed settings
     open_folder = Signal(object)
     delete = Signal(object)
+    back = Signal()
+    show_other = Signal(object)  # another seed of the same model
 
-    def __init__(self, recipes: dict[str, type[Recipe]], explain: bool):
+    def __init__(self, recipes: dict[str, type[Recipe]], coach: Coach, explain: bool):
         super().__init__()
-        self._recipes = recipes
+        self._recipes, self._coach = recipes, coach
+        self._runs: list[RunRecord] = []
         self.run: RunRecord | None = None
         self._history: History | None = None
         self._charts: list[Chart] = []
         self._shown_stage: StageHistory | None = None
-        self._shown_hints: list[Hint] = []
 
-        self._title = label(size=8, bold=True)
+        self._back = button("Trainings", self.back.emit, kind="flush")
+        self._title = label(size=9, bold=True)
+        self._seed = QComboBox()
+        self._seed.setAccessibleName("Which training of this model")
+        self._seed.activated.connect(lambda i: self.show_other.emit(self._seed.itemData(i)))
         self._subtitle = label(muted=True)
-        self._stop = QPushButton("Stop")
-        self._stop.setToolTip("Stops now. Resuming continues from the last finished epoch.")
-        self._stop.clicked.connect(lambda: self.stop.emit(self.run))
-        self._resume = QPushButton("Resume")
-        self._resume.clicked.connect(lambda: self.resume.emit(self.run))
-        copy = QPushButton("Copy to a new run")
-        copy.setToolTip("Opens the New run page with these settings filled in")
-        copy.clicked.connect(lambda: self.copy.emit(self.run, {}))
-        self._figures = QPushButton("Save figures")
-        self._figures.setToolTip("Every chart and picture as PDF and PNG, ready for a paper")
-        self._figures.clicked.connect(self._save_figures)
+        self._stop = button("Stop", lambda: self.stop.emit(self.run), tip="Stops now. Resuming continues from the last finished epoch.")
+        self._resume = button("Resume", lambda: self.resume.emit(self.run), kind="primary")
         self._more = QToolButton()
         self._more.setToolTip("More")
         self._more.setAccessibleName("More")
         self._more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(self)
-        menu.addAction("Open the run's folder", lambda: self.open_folder.emit(self.run))
+        menu.addAction("Train a changed copy…", lambda: self.copy.emit(self.run, {}))
+        self._figures = menu.addAction("Save its charts and pictures", self._save_figures)
+        menu.addAction("Open its folder", lambda: self.open_folder.emit(self.run))
+        menu.addSeparator()
         self._delete = menu.addAction("Move to the Recycle Bin", lambda: self.delete.emit(self.run))
         self._more.setMenu(menu)
 
-        names = QVBoxLayout()
-        names.setSpacing(0)
+        names = QHBoxLayout()
+        names.setSpacing(14)
         names.addWidget(self._title)
-        names.addWidget(self._subtitle)
-        header = QHBoxLayout()
-        header.addLayout(names, 1)
-        for button in (self._stop, self._resume, copy, self._figures, self._more):
-            header.addWidget(button, alignment=Qt.AlignmentFlag.AlignTop)
+        names.addWidget(self._seed)
+        names.addStretch()
+        for widget in (self._stop, self._resume, self._more):
+            names.addWidget(widget)
 
-        self._now = label(size=1, wrap=True)
+        self._now = label(size=0.5, wrap=True)
         self._progress = QProgressBar()
         self._progress.setTextVisible(False)
         self._progress_text = label(muted=True)
 
         self._stage = QComboBox()
         self._stage.currentIndexChanged.connect(lambda: self._draw(force=True))
-        self._explain = QCheckBox("Explain what I'm seeing")
+        self._explain = QCheckBox("Explain")
+        self._explain.setToolTip("Adds a few words about what each picture and chart means")
         self._explain.setChecked(explain)
         self._explain.toggled.connect(self._toggle_explanations)
         options = QHBoxLayout()
@@ -131,75 +95,72 @@ class RunPage(QWidget):
         self._watch = WatchTab()
         self._watch.explain(explain)
         self._tabs.setCornerWidget(self._explain)
-        self._tabs.addTab(self._watch, "Watch it learn")
-        self._tabs.addTab(scrolling(charts), "Charts")
-        self._tabs.addTab(self._results, "Results")
-        self._tabs.addTab(self._settings, "Settings")
+        for tab, name in ((self._watch, "Watch"), (scrolling(charts), "Charts"), (self._results, "Results"), (self._settings, "Settings")):
+            self._tabs.addTab(tab, name)
+        self._coach_panel = CoachPanel()
+        self._coach_panel.try_fix.connect(lambda changes: self.copy.emit(self.run, changes))
+        self._coach_panel.asked.connect(self._ask_coach)
+        coach.spoke.connect(self._coach_spoke)
 
-        side = QWidget()
-        side.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
-        self._hint_area = QVBoxLayout(side)
-        self._hint_area.setContentsMargins(0, 0, 0, 0)
-        self._hint_area.setSpacing(0)
-        self._hint_area.addStretch()
-        hints = scrolling(side)
-        hints.setFixedWidth(340)
-        side_column = QVBoxLayout()
-        side_column.addWidget(label("Hints", size=2, bold=True))
-        side_column.addWidget(hints, 1)
-
+        left = QVBoxLayout()
+        left.setSpacing(10)
+        for widget in (self._now, self._progress, self._progress_text):
+            left.addWidget(widget)
+        left.addSpacing(4)
+        left.addWidget(self._tabs, 1)
         body = QHBoxLayout()
         body.setSpacing(24)
-        body.addWidget(self._tabs, 1)
-        body.addLayout(side_column)
+        body.addLayout(left, 1)
+        body.addWidget(self._coach_panel)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 20, 16, 12)
-        layout.setSpacing(10)
-        layout.addLayout(header)
-        layout.addWidget(self._now)
-        layout.addWidget(self._progress)
-        layout.addWidget(self._progress_text)
+        layout.setContentsMargins(32, 16, 20, 20)
+        layout.setSpacing(6)
+        layout.addWidget(self._back, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addLayout(names)
+        layout.addWidget(self._subtitle)
+        layout.addSpacing(10)
         layout.addLayout(body, 1)
 
     @property
     def explaining(self) -> bool:
         return self._explain.isChecked()
 
-    def show_run(self, run: RunRecord) -> None:
-        self.run, self._history = run, History(run.folder)
-        self._shown_stage, self._shown_hints = None, []
-        self._title.setText(run.name)
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._coach_panel.setFixedWidth(min(340, max(270, self.width() * 3 // 10)))
+
+    def show_run(self, run: RunRecord, runs: list[RunRecord]) -> None:
+        self.run, self._history, self._shown_stage = run, History(run.folder), None
         recipe = self._recipes.get(run.info["recipe"])
         about = [recipe.title if recipe else run.info["recipe"], run.info["settings"].get("dataset"),
                  time.strftime("%d %B %Y, %H:%M", time.localtime(run.info["created"]))]
         self._subtitle.setText("  ·  ".join(x for x in about if x))
         self._fill_settings(recipe)
-        self._clear_hints()
+        self._coach_panel.start_over()
         self._stage.clear()
         self._clear_charts()
         self._watch.show_run(run.folder)
         self._tabs.setCurrentIndex(0 if self._watch.has_pictures or run.status["state"] in (*ACTIVE, "queued") else 1)
-        self.refresh(force=True)
+        self.refresh(runs, force=True)
 
-    def refresh(self, force: bool = False) -> None:
+    def refresh(self, runs: list[RunRecord], force: bool = False) -> None:
         """Called on a timer. Only redraws what changed."""
         if not self.run:
             return
+        self._runs = runs
         changed = self._history.refresh() or force
         status = self.run.status
         state = status["state"]
+        self._show_siblings()
         self._stop.setVisible(state in (*ACTIVE, "queued"))
         self._stop.setText("Take out of the queue" if state == "queued" else "Stop")
         stopping = state in ACTIVE and (self.run.folder / "stop").exists()
         self._stop.setEnabled(not stopping)
-        self._resume.setVisible(state in ("stopped", "failed"))
+        self._resume.setVisible(state in ("stopped", "failed") and not status.get("diverged"))
         self._resume.setText("Resume" if self._history.stages else "Try again")
-        self._resume.setEnabled(not status.get("diverged"))
-        self._resume.setToolTip("Resuming would explode again. Use the fix in the hints." if status.get("diverged") else "")
         self._delete.setEnabled(state not in ACTIVE)
-        self._figures.setVisible(any(len(stage.finished) > 1 for stage in self._history.stages))
-        self._more.setIcon(icon("more"))
+        self._figures.setEnabled(any(len(stage.finished) > 1 for stage in self._history.stages))
 
         now = explain_now(self._history, state)
         if state == "failed" and not status.get("diverged"):
@@ -207,8 +168,7 @@ class RunPage(QWidget):
         self._now.setText("Stopping…" if stopping else now)
         self._show_progress(state)
         self._watch.refresh(live=state in (*ACTIVE, "queued"))
-        self._show_hints(advise(self._history, self.run.info["settings"], state, self.run.info["repeats"],
-                                self._recipes.get(self.run.info["recipe"], Recipe)))
+        self._show_coach(state)
         if changed:
             while self._stage.count() < len(self._history.stages):
                 self._stage.addItem(f"Stage: {self._history.stages[self._stage.count()].name}")
@@ -217,11 +177,44 @@ class RunPage(QWidget):
             self._draw()
             self._fill_results()
 
+    def _show_siblings(self) -> None:
+        """The other seeds of the same model, to switch between."""
+        mine = next(m for m in methods(self._runs) if any(r.id == self.run.id for r in m.runs))
+        self._title.setText(mine.name)
+        siblings = sorted(mine.runs, key=lambda r: r.info["settings"].get("seed", 0))
+        if [self._seed.itemData(i).id for i in range(self._seed.count())] != [r.id for r in siblings]:
+            self._seed.clear()
+            for r in siblings:
+                self._seed.addItem(f"Seed {r.info['settings'].get('seed', 0)}", r)
+        self._seed.setCurrentIndex([r.id for r in siblings].index(self.run.id))
+        self._seed.setVisible(len(siblings) > 1)
+
+    # ---- the coach
+    def _show_coach(self, state: str) -> None:
+        hints = advise(self._history, self.run.info["settings"], state, self.run.info["repeats"], self._recipes.get(self.run.info["recipe"], Recipe))
+        found = self._coach.moments(self.run, self._history, self._runs)
+        self._coach_panel.show_notes(hints, found, self._coach.said(self.run), live=state in ACTIVE)
+        self._coach.explain(self.run, self._history, found, gpu_busy=self._gpu_busy)
+
+    @property
+    def _gpu_busy(self) -> bool:
+        return any(r.status["state"] in ACTIVE for r in self._runs)
+
+    def _ask_coach(self, question: str) -> None:
+        self._coach.answer(self.run, self._history, self._coach.moments(self.run, self._history, self._runs), question, gpu_busy=self._gpu_busy,
+                           over=self._coach_panel.say)
+
+    def _coach_spoke(self, run_id: str) -> None:
+        if self.run and self.run.id == run_id:
+            self._show_coach(self.run.status["state"])
+
     def restyle(self) -> None:
         """Windows switched between light and dark."""
-        self._shown_hints = []
+        show_icon(self._back, "back")
+        self._more.setIcon(icon("more"))
         self._watch.restyle()
-        self.refresh(force=True)
+        self._coach_panel.restyle()
+        self.refresh(self._runs, force=True)
 
     def _show_progress(self, state: str) -> None:
         stage = self._history.stages[-1] if self._history.stages else None
@@ -245,19 +238,11 @@ class RunPage(QWidget):
 
     def _save_figures(self) -> None:
         run = self.run
-        self._figures.setEnabled(False)
-        self._figures.setText("Saving…")
-
-        def over() -> None:
-            self._figures.setText("Save figures")
-            self._figures.setEnabled(True)
 
         def saved(folder) -> None:
-            over()
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
         def failed(problem: str) -> None:
-            over()
             QMessageBox.warning(self, "NeuralForge", f"The figures couldn't be saved: {problem}")
 
         def draw():
@@ -297,23 +282,6 @@ class RunPage(QWidget):
         self._watch.explain(on)
         for chart in self._charts:
             chart.explain(on)
-
-    # ---- hints
-    def _show_hints(self, hints: list[Hint]) -> None:
-        if hints == self._shown_hints and self._hint_area.count() > 1:
-            return
-        self._clear_hints()
-        self._shown_hints = hints
-        if not hints:
-            self._hint_area.insertWidget(0, label("Hints appear here once there is something to go on, usually after two epochs.",
-                                                  muted=True, wrap=True))
-        for hint in hints:
-            if self._hint_area.count() > 1:
-                self._hint_area.insertWidget(self._hint_area.count() - 1, line())
-            self._hint_area.insertWidget(self._hint_area.count() - 1, HintView(hint, lambda changes: self.copy.emit(self.run, changes)))
-
-    def _clear_hints(self) -> None:
-        empty(self._hint_area, keep=1)
 
     # ---- tables
     def _fill_results(self) -> None:

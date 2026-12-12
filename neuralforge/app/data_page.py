@@ -5,12 +5,12 @@ from pathlib import Path
 
 import pandas as pd
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QListWidget, QListWidgetItem, QPushButton, QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QListWidget, QListWidgetItem, QTabWidget, QVBoxLayout, QWidget
 
 from ..data import read_table
 from ..workspace import Workspace
 from .background import in_background
-from .widgets import fill, label, simple_table
+from .widgets import button, fill, label, simple_table
 
 PREVIEW_ROWS = 100
 
@@ -55,8 +55,7 @@ class DataPage(QWidget):
         self._read: dict[str, dict] = {}
         self._reading: set[str] = set()
 
-        add = QPushButton("Add a data file…")
-        add.clicked.connect(self.choose_file)
+        add = button("Add a data file…", self.choose_file)
         self._list = QListWidget()
         self._list.setFixedWidth(220)
         self._list.setAccessibleName("Datasets")
@@ -65,11 +64,8 @@ class DataPage(QWidget):
         self._title = label(size=3, bold=True)
         self._about = label(muted=True, wrap=True)
         self._about.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self._use = QPushButton("Train on this")
-        self._use.clicked.connect(lambda: self.use.emit(self._current))
-        self._remove = QPushButton("Remove from the list")
-        self._remove.setToolTip("The file itself stays where it is")
-        self._remove.clicked.connect(self._forget)
+        self._use = button("Train on this", lambda: self.use.emit(self._current), kind="primary")
+        self._remove = button("Remove from the list", self._forget, kind="quiet", tip="The file itself stays where it is")
         self._columns = simple_table("Column", "Kind", "Missing", "Different values", "What's in it")
         self._preview = simple_table("")
         self._tabs = QTabWidget()
@@ -94,9 +90,9 @@ class DataPage(QWidget):
         body.addLayout(detail, 1)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 20, 16, 16)
+        layout.setContentsMargins(32, 24, 20, 16)
         layout.setSpacing(12)
-        layout.addWidget(label("Data", size=8, bold=True))
+        layout.addWidget(label("Data", size=9, bold=True))
         layout.addWidget(label("Files are listed here once and stay where they are. Every run records which file it used, and a "
                                "fingerprint of its contents.", muted=True, wrap=True))
         layout.addLayout(body, 1)

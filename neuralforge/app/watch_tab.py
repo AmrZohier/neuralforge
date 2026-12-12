@@ -45,6 +45,7 @@ class WatchTab(QWidget):
             bar.addWidget(widget, stretch)
 
         self._waiting = label(muted=True, wrap=True)
+        self._waiting.setAlignment(Qt.AlignmentFlag.AlignTop)
         self._waiting.setContentsMargins(0, 16, 16, 0)
         body = QWidget()
         self._grid = QGridLayout(body)

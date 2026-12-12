@@ -1,5 +1,8 @@
 """Papers in progress: what each one asks, which models it compares, and what is left to do.
 
+Models are planned first and trained later. A plan and its runs share a key, so a planned model turns into a trained one
+by itself.
+
 The to-do list is never stored. It is worked out from the runs, figures and text each time, so it is always true: train
 a seed and its step ticks itself, change a result and the sentences written about the old one come back as work.
 """
@@ -10,13 +13,13 @@ import hashlib
 import json
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from .compare import ENOUGH_SEEDS, Method, judge, lower_is_better, main_metric, same_test
+from .compare import ENOUGH_SEEDS, Method, judge, lower_is_better, main_metric, method_key, planned, same_test, usual_seconds
 from .files import read_json, write_json
-from .recipe import Recipe, applies, label_of
-from .workspace import ACTIVE, Workspace
+from .recipe import Recipe, applies, complete, label_of
+from .workspace import ACTIVE, RunRecord, Workspace
 
 A_BREAK = 600  # seconds away before "where was I" is worth answering
 PLENTY_OF_SEEDS = 10  # still no clear winner after this many seeds is itself the answer
@@ -44,6 +47,11 @@ class Plan:
     seeds: tuple[int, ...]
     name: str
     already: int = 0
+    resume: tuple[str, ...] = ()  # stopped runs to carry on with, by id
+
+    @property
+    def size(self) -> int:
+        return len(self.seeds) + len(self.resume)
 
 
 @dataclass(frozen=True)
@@ -58,10 +66,37 @@ class Step:
     goto: str = ""  # where in the paper to do it: question, models, figures, or a section's name
 
 
+@dataclass(frozen=True)
+class Training:
+    """How far one of the paper's models is."""
+
+    method: Method
+    wanted: int  # seeds
+    done: int
+    running: RunRecord | None
+    queued: int
+    missing: Plan | None  # what still has to be started
+    seconds_left: float | None  # None until something like it has been trained
+    share: float  # of the running one that is done
+
+    @property
+    def to_go(self) -> int:
+        return self.wanted - self.done
+
+
+@dataclass(frozen=True)
+class Option:
+    """A model the paper could include."""
+
+    method: Method
+    about: str
+
+
 class Paper:
     def __init__(self, folder: Path):
         self.folder = folder
-        self._data: dict = {"name": folder.name, "question": "", "notes": "", "deadline": "", "methods": [], "main": "", "own": [], "skipped": [],
+        self._data: dict = {"name": folder.name, "question": "", "notes": "", "deadline": "", "recipe": "", "task": {}, "seeds": ENOUGH_SEEDS,
+                            "plans": {}, "methods": [], "main": "", "own": [], "skipped": [],
                             "log": [], "figures_of": "", "drafted_from": {}} | read_json(folder / "paper.json", {})
 
     @property
@@ -107,10 +142,24 @@ class Paper:
 
     # ---- what it compares
     def chosen(self, every: list[Method]) -> list[Method]:
-        """The paper's models, the one it is about first."""
-        keys = self._data["methods"]
-        found = [m for m in every if m.key in keys]
-        return sorted(found, key=lambda m: (m.key != self._data["main"], keys.index(m.key)))
+        """The paper's models, trained or only planned, the one it is about first."""
+        trained, plans, found = {m.key: m for m in every}, self._data["plans"], []
+        for key in self._data["methods"]:
+            if key in trained:
+                found.append(replace(trained[key], title=plans[key]["name"] if key in plans else ""))
+            elif key in plans:
+                found.append(planned(plans[key]["recipe"], plans[key]["settings"], plans[key]["name"]))
+        return sorted(found, key=lambda m: m.key != self._data["main"])
+
+    def plan(self, recipe: str, settings: dict, name: str) -> str:
+        """Include a model, whether or not it has been trained. Returns its key."""
+        key = method_key(recipe, settings)
+        self._data["plans"][key] = {"recipe": recipe, "settings": settings, "name": name}
+        if key not in self._data["methods"]:
+            self.choose(key, True)
+        else:
+            self._save("")
+        return key
 
     def choose(self, key: str, on: bool) -> None:
         keys = [k for k in self._data["methods"] if k != key] + ([key] if on else [])
@@ -119,10 +168,58 @@ class Paper:
             self._data["main"] = keys[0] if keys else ""
         self._save("choosing the models to compare")
 
-    def include(self, key: str) -> None:
-        """Add a model without changing the order of the others."""
-        if key not in self._data["methods"]:
-            self.choose(key, True)
+    def set_task(self, recipe: str, task: dict, chosen: list[Method]) -> None:
+        """What every model is trained and tested on. The `chosen` models move to the new task; a different recipe starts the
+        list again. Nothing that was trained is lost: it stays in Compare."""
+        main = self._data["main"]
+        self._data |= {"recipe": recipe, "task": task, "methods": [], "main": "", "plans": {}}
+        for m in chosen:
+            if m.recipe == recipe:
+                key = self.plan(recipe, m.settings | task, m.name)
+                if m.key == main:
+                    self._data["main"] = key
+        self._save("choosing what to test on")
+
+
+def task_of(paper: Paper, chosen: list[Method], recipes: dict[str, type[Recipe]]) -> tuple[str, dict]:
+    """The recipe and the data settings every model in the paper shares."""
+    if paper.get("recipe") in recipes:
+        return paper.get("recipe"), paper.get("task")
+    if chosen and chosen[0].recipe in recipes:
+        fields = recipes[chosen[0].recipe].Settings.__dataclass_fields__
+        return chosen[0].recipe, {k: v for k, v in chosen[0].settings.items() if k in fields and fields[k].metadata["group"] == "Data"}
+    return "", {}
+
+
+def options(paper: Paper, every: list[Method], recipes: dict[str, type[Recipe]]) -> list[Option]:
+    """Every model the paper could compare on its task: the recipe's ready-made ones, the user's own, and what is already
+    trained. Needs no runs at all."""
+    chosen = paper.chosen(every)
+    name, task = task_of(paper, chosen, recipes)
+    if not name:
+        return []
+    trained, found = {m.key: m for m in every}, {}
+    for model in recipes[name].models:
+        m = planned(name, complete(recipes[name], task | model.settings), model.name)
+        found[m.key] = Option(replace(trained[m.key], title=model.name) if m.key in trained else m, model.about)
+    for m in chosen:
+        about = found[m.key].about if m.key in found else _in_short(m, name, task, recipes)
+        found[m.key] = Option(m, about)
+    reference = next(iter(found.values())).method
+    for m in every:
+        if m.key not in found and m.finished and same_test(reference, m):
+            found[m.key] = Option(m, _in_short(m, name, task, recipes))
+    return list(found.values())
+
+
+def _in_short(m: Method, recipe: str, task: dict, recipes: dict[str, type[Recipe]]) -> str:
+    """What sets a model apart from the recipe's usual settings."""
+    if m.recipe != recipe:
+        return recipes[m.recipe].title if m.recipe in recipes else m.recipe
+    usual, fields = complete(recipes[recipe], task), recipes[recipe].Settings.__dataclass_fields__
+    changed = [f"{label_of(fields[k]).lower()} {'on' if v is True else 'off' if v is False else v}" for k, v in m.settings.items()
+               if k in fields and fields[k].metadata["group"] != "Data" and v != usual.get(k) and applies(fields[k], m.settings)]
+    return f"Usual settings, but {', '.join(changed)}." if changed else "The usual settings."
 
 
 def papers(workspace: Workspace) -> list[Paper]:
@@ -148,11 +245,51 @@ def version_of(chosen: list[Method]) -> str:
     return hashlib.sha256(json.dumps(results).encode()).hexdigest()[:12]
 
 
+# ---- training
+def trainings(paper: Paper, chosen: list[Method]) -> list[Training]:
+    """How many trainings each model still needs, and how long that should take."""
+    times = {m.key: usual_seconds(m) for m in chosen}
+    found = []
+    for m in chosen:
+        active = [r for r in m.runs if r.status["state"] in ACTIVE]
+        queued = sum(r.status["state"] == "queued" for r in m.runs)
+        wanted = max(paper.get("seeds"), len(m.seeds) + len(active) + queued)
+        missing = wanted - len(m.seeds) - len(active) - queued
+        like_it = [times[o.key] for o in chosen if times[o.key] and same_test(m, o)]
+        each = times[m.key] or (sum(like_it) / len(like_it) if like_it else None)
+        left = None if each is None else each * (missing + queued) + sum(max(0.0, each - _spent(m, r)) for r in active)
+        found.append(Training(m, wanted, len(m.seeds), active[0] if active else None, queued, _more_seeds(m, missing) if missing else None, left,
+                              _share(m, active[0], each) if active else 0.0))
+    return found
+
+
+def _spent(m: Method, run: RunRecord) -> float:
+    history = m.history(run)
+    history.refresh()
+    return sum(e["seconds"] for s in history.stages for e in s.finished)
+
+
+def _share(m: Method, run: RunRecord, usual: float | None) -> float:
+    """How much of a running training is done. Without an earlier one to go by, only its current stage is known."""
+    if usual:
+        return min(_spent(m, run) / usual, 0.99)
+    stages = m.history(run).stages
+    return min(stages[-1].progress / stages[-1].epochs, 0.99) if stages else 0.0
+
+
+def start(workspace: Workspace, plan: Plan) -> None:
+    """Queue the runs of a plan."""
+    for run in workspace.runs():
+        if run.id in plan.resume:
+            workspace.requeue(run)
+    workspace.create_seeds(plan.recipe, plan.settings, plan.seeds, plan.name, already=plan.already)
+
+
 # ---- what is left
 def steps(paper: Paper, every: list[Method], recipes: dict[str, type[Recipe]]) -> list[Step]:
     chosen = paper.chosen(every)
     own = [Step(f"own:{i}", "Your own", item["text"], "", "done" if item["done"] else "todo") for i, item in enumerate(paper.get("own"))]
-    found = [*_experiments(paper, chosen, recipes), *_figures(paper, chosen), *_writing(paper, chosen), *own]
+    found = [*_planning(paper, chosen), *_training(paper, chosen, recipes), *_figures(paper, chosen), *_writing(paper, chosen), *own]
     skipped = paper.get("skipped")
     return [Step(s.id, s.group, s.title, s.why, "skipped") if s.id in skipped and s.state == "todo" else s for s in found]
 
@@ -161,37 +298,41 @@ def next_step(found: list[Step]) -> Step | None:
     return next((s for s in found if s.state == "todo"), None)
 
 
-def _experiments(paper: Paper, chosen: list[Method], recipes: dict[str, type[Recipe]]) -> list[Step]:
-    group = "Experiments"
-    found = [Step("question", group, "Write down the question", "One sentence the results will answer. It decides which experiments matter.",
+def _planning(paper: Paper, chosen: list[Method]) -> list[Step]:
+    found = [Step("question", "Plan", "Write down the question", "One sentence the results will answer. It decides which experiments matter.",
                   "done" if paper.get("question").strip() else "todo", "Write it", goto="question"),
-             Step("models", group, "Choose at least two models to compare", "A score means little on its own. Readers want to know what it is better than.",
+             Step("models", "Plan", "Choose at least two models to compare", "A score means little on its own. Readers want to know what it is better than.",
                   "done" if len(chosen) > 1 else "todo", "Choose models", goto="models")]
-    for m in chosen:
-        seeds, waiting = len(m.seeds), len(_on_the_way(m))
-        missing = ENOUGH_SEEDS - seeds
-        if missing <= 0:
-            state, why = "done", f"{seeds} seeds are finished."
-        elif waiting:
-            state, why = "doing", f"{seeds} of {ENOUGH_SEEDS} finished, {waiting} on the way."
-        else:
-            state, why = "todo", f"{seeds} of {ENOUGH_SEEDS} finished. One seed can be lucky, so papers report the average of several."
-        found.append(Step(f"seeds:{m.key}", group, f"Train {m.name} with {ENOUGH_SEEDS} seeds", why, state, f"Train {missing} more", (_more_seeds(m, missing),)))
+    if len(chosen) > 1:
+        fair = all(same_test(chosen[0], m) for m in chosen[1:])
+        found.append(Step("same_test", "Plan", "Score every model on the same test", "They all use the same test examples." if fair else
+                          "Some models are scored on different examples, so their scores can't be compared.", "done" if fair else "todo",
+                          "Choose models", goto="models"))
+    return found
 
+
+def _training(paper: Paper, chosen: list[Method], recipes: dict[str, type[Recipe]]) -> list[Step]:
+    found = []
+    for t in trainings(paper, chosen):
+        m, waiting = t.method, t.queued + bool(t.running)
+        if not t.to_go:
+            state, why = "done", f"{t.done} of {t.wanted} trained."
+        elif waiting:
+            state, why = "doing", f"{t.done} of {t.wanted} trained, {waiting} on the way."
+        else:
+            state, why = "todo", f"{t.done} of {t.wanted} trained. One training can be lucky, so papers report the average of several."
+        found.append(Step(f"seeds:{m.key}", "Train", f"Train {m.name} {t.wanted} time{'s' if t.wanted > 1 else ''}", why, state,
+                          f"Train {t.to_go}", (t.missing,) if t.missing else ()))
     done = [m for m in chosen if m.finished]
     if len(done) > 1:
-        fair = all(same_test(done[0], m) for m in done[1:])
-        found.append(Step("same_test", group, "Score every model on the same test", "They all use the same test examples." if fair else
-                          "Some models were scored on different examples, so their scores can't be compared.", "done" if fair else "todo",
-                          "Choose models", goto="models"))
         found.append(_difference(done))
-    return found + _ablations(chosen, recipes)
+    return found + _ablations(paper, chosen, recipes)
 
 
 def _difference(done: list[Method]) -> Step:
     """Whether the paper's model really differs from the strongest other one."""
     def step(state: str, why: str, button: str = "Choose models", plans: tuple[Plan, ...] = (), goto: str = "models") -> Step:
-        return Step("difference", "Experiments", "Settle which model is better", why, state, button, plans, goto)
+        return Step("difference", "Train", "Settle which model is better", why, state, button, plans, goto)
 
     metric = main_metric(done)
     if not metric:
@@ -211,24 +352,26 @@ def _difference(done: list[Method]) -> Step:
     wanted = max(ENOUGH_SEEDS, fewest + 2)
     plans = tuple(_more_seeds(m, wanted - len(m.seeds)) for m in (ours, rival) if len(m.seeds) < wanted)
     why = f"{verdict.words} Choose a number of seeds and report them all: stopping as soon as it looks good turns luck into a result."
-    return step("todo", why, f"Train {sum(len(p.seeds) for p in plans)} more", plans, "")
+    return step("todo", why, f"Train {sum(p.size for p in plans)} more", plans, "")
 
 
-def _ablations(chosen: list[Method], recipes: dict[str, type[Recipe]]) -> list[Step]:
-    """One step for each part of the main model that can be switched off."""
-    if not chosen or chosen[0].recipe not in recipes:
+def _ablations(paper: Paper, chosen: list[Method], recipes: dict[str, type[Recipe]]) -> list[Step]:
+    """One step for each part of the main model that can be switched off. They wait until the main model has been trained,
+    because they only matter if it works."""
+    if not chosen or not chosen[0].finished or chosen[0].recipe not in recipes:
         return []
-    ours, found = chosen[0], []
+    ours, found, seeds = chosen[0], [], paper.get("seeds")
     for f in recipes[ours.recipe].Settings.__dataclass_fields__.values():
         off = f.metadata["without"]
         if off is None or ours.settings.get(f.name, off) == off or not applies(f, ours.settings):
             continue
         part, settings = label_of(f), ours.settings | {f.name: off}
         twin = next((m for m in chosen if m.recipe == ours.recipe and m.settings == settings), None)
-        state = "todo" if not twin else "done" if twin.finished else "doing"
-        found.append(Step(f"without:{f.name}", "Experiments", f"Test {ours.name} with “{part}” off",
-                          f"Shows whether this part earns its place. {f.metadata['help']}", state, f"Train {ENOUGH_SEEDS} runs",
-                          (Plan(ours.recipe, settings, tuple(range(ENOUGH_SEEDS)), f"{ours.name}, {part} off"),)))
+        if twin:  # it has its own training step
+            continue
+        found.append(Step(f"without:{f.name}", "Train", f"Test {ours.name} with “{part}” off",
+                          f"Shows whether this part earns its place. {f.metadata['help']}", "todo", f"Train {seeds}",
+                          (Plan(ours.recipe, settings, tuple(range(seeds)), f"{ours.name}, {part} off"),)))
     return found
 
 
@@ -237,10 +380,12 @@ def _on_the_way(m: Method) -> list:
 
 
 def _more_seeds(m: Method, n: int) -> Plan:
+    """Runs that were stopped are carried on first. New ones get seeds that were never used, not even by a failed run."""
     used = {r.info["settings"]["seed"] for r in m.runs}
-    n = max(n, 0)
+    resume = tuple(r.id for r in m.runs if r.status["state"] == "stopped")[:n]
+    n -= len(resume)
     fresh = [s for s in range(len(used) + n) if s not in used][:n]
-    return Plan(m.recipe, m.settings, tuple(fresh), m.name, len(used))
+    return Plan(m.recipe, m.settings, tuple(fresh), m.name, len(used), resume)
 
 
 def _figures(paper: Paper, chosen: list[Method]) -> list[Step]:
@@ -267,7 +412,7 @@ def _writing(paper: Paper, chosen: list[Method]) -> list[Step]:
             state, why = "todo", f"{len(gaps)} gap{'s' if len(gaps) > 1 else ''} to fill, such as {gaps[0]}"
         else:
             state, why = "done", f"{len(text.split())} words."
-        found.append(Step(f"write:{section}", "Writing", section, why, state, "Open" if text else "Write", goto=section))
+        found.append(Step(f"write:{section}", "Write", section, why, state, "Open" if text else "Write", goto=section))
     return found
 
 
@@ -279,7 +424,7 @@ def recap(paper: Paper, chosen: list[Method], now: float | None = None) -> str:
     words = f"You were last {last['what']}, {_ago(now - last['when'])}." if now - last["when"] > A_BREAK else ""
     finished = sum(r.status.get("updated", 0) > last["when"] for m in chosen for r in m.finished)
     if finished:
-        words += f" {"Since then" if words else "Just now"}, {finished} run{'s' if finished > 1 else ''} finished."
+        words += f" {"Since then" if words else "Just now"}, {finished} training{'s' if finished > 1 else ''} finished."
     if paper.get("deadline"):
         days = (datetime.date.fromisoformat(paper.get("deadline")) - datetime.date.fromtimestamp(now)).days
         words += {1: " The deadline is tomorrow.", 0: " The deadline is today.", -1: " The deadline was yesterday."}.get(

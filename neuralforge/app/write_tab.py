@@ -37,7 +37,6 @@ class WriteTab(QWidget):
 
         self.sections = QListWidget()
         self.sections.setFixedWidth(150)
-        self.sections.setFrameShape(QListWidget.Shape.NoFrame)
         self.sections.setAccessibleName("Sections")
         self.sections.addItems(list(SECTIONS))
         self.sections.currentTextChanged.connect(self._open_section)

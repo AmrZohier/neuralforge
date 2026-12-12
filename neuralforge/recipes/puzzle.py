@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from neuralforge import Recipe, Settings, Stage, setting
+from neuralforge import Model, Recipe, Settings, Stage, setting
 from neuralforge.data import Batches
 from neuralforge.files import replace
 from neuralforge.hints import Hint
@@ -30,7 +30,7 @@ PRACTICE_PUZZLES, PUZZLES_PER_STEP, TRIES = 256, 32, 8
 
 @dataclass
 class PuzzleSettings(Settings):
-    epochs: int = setting(64, "How many times the solver sees the whole training set.", group="Training", low=1, high=100_000)
+    epochs: int = setting(64, "How many times the solver sees the whole training set.", group="Training", low=1, high=100_000, main=True)
     batch_size: int = setting(128, "How many puzzles the model looks at before each small correction.", group="Training", low=1, high=100_000)
     schedule: str = setting("constant", "How the learning rate changes during training. Constant keeps it the same; cosine glides down to zero.",
                             group="Training", choices=("constant", "cosine"))
@@ -38,13 +38,13 @@ class PuzzleSettings(Settings):
                             "stopping one model early would make the comparison unfair.", label="Early stopping patience", group="Training",
                             low=0, high=10_000)
     puzzle: str = setting("maze", "The kind of puzzle. Mazes: mark the path. Sudoku: fill the grid. Sokoban: list the moves that push every "
-                          "box onto a goal.", group="Data", choices=tuple(PUZZLES))
-    difficulty: str = setting("easy", "Bigger grids, fewer clues or more boxes.", group="Data", choices=("easy", "medium", "hard"))
-    train_puzzles: int = setting(6000, "How many solved puzzles to learn from. They are made once and reused.", group="Data", low=10, high=10_000_000)
+                          "box onto a goal.", group="Data", choices=tuple(PUZZLES), main=True)
+    difficulty: str = setting("easy", "Bigger grids, fewer clues or more boxes.", group="Data", choices=("easy", "medium", "hard"), main=True)
+    train_puzzles: int = setting(6000, "How many solved puzzles to learn from. They are made once and reused.", label="Training puzzles", group="Data", low=10, high=10_000_000, main=True)
     val_puzzles: int = setting(200, "Puzzles used to check progress after every epoch.", label="Validation puzzles", group="Data", low=10, high=100_000)
     test_puzzles: int = setting(300, "Puzzles kept aside until the very end, for the score to report.", group="Data", low=10, high=100_000)
     model: str = setting("concepts", "Concepts (NCM) first learns a vocabulary of ideas, then answers in a few coarse-to-fine rounds. Tokens is the "
-                         "usual way: it writes the answer one cell at a time. Train both to compare them.", choices=("concepts", "tokens"))
+                         "usual way: it writes the answer one cell at a time. Train both to compare them.", choices=("concepts", "tokens"), main=True)
     size: str = setting("auto", "How big the model is. Auto picks one that suits the puzzle.", choices=("auto", *SIZES))
     fair_match: bool = setting(True, "Give it the same number of parameters and the same amount of computing as the concepts "
                                "model, so a difference comes from the method. Copy a concepts run and switch the model to match that one.",
@@ -74,6 +74,12 @@ class PuzzleRecipe(Recipe):
     title = "Puzzles (NCM)"
     about = "Solve mazes, Sudoku and Sokoban with Next-Concept Modeling, and compare it with a standard model."
     Settings = PuzzleSettings
+    models = (Model("NCM", "First learns a vocabulary of ideas, then answers in three rounds, from the rough idea to the details.", {"model": "concepts"}),
+              Model("Token by token", "The usual way: writes the answer one cell at a time. Same size and computing as NCM, so a gap comes from the method.",
+                    {"model": "tokens"}),
+              Model("NCM, one round", "Answers in a single round. Shows whether going from rough to detailed matters.", {"levels": 1}),
+              Model("NCM, big vocabulary", "Four times as many concepts. Worth trying when the vocabulary can't rebuild the solutions.", {"codebook": 256}),
+              Model("NCM with practice", "Keeps practising by trial and error after training.", {"practice_epochs": 5}))
 
     # ---- training
     def stages(self, run):

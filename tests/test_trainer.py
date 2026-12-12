@@ -53,6 +53,22 @@ def test_resumed_run_is_identical_to_an_uninterrupted_one(tmp_path, shapes_csv, 
     assert len(History(broken.folder).stages) == 1
 
 
+def test_a_power_cut_that_damages_the_checkpoint_only_costs_that_stage(tmp_path, shapes_csv):
+    expected = train(TableRecipe(), make_run(tmp_path / "whole", shapes_csv))
+    broken = make_run(tmp_path / "broken", shapes_csv)
+    stop_in_epoch(broken, 3)
+    with pytest.raises(Stopped):
+        train(TableRecipe(), broken)
+    (broken.folder / "stop").unlink()
+    for path in (broken.folder / "checkpoints").iterdir():
+        path.write_bytes(bytes(path.stat().st_size))
+    with (broken.folder / "metrics.jsonl").open("ab") as f:
+        f.write(bytes(500))
+    assert train(TableRecipe(), make_run(tmp_path / "broken", shapes_csv)) == expected
+    assert any("damaged" in note for note in History(broken.folder).notes)
+    assert epochs_of(broken.folder) == epochs_of(tmp_path / "whole")
+
+
 def test_best_weights_are_kept_not_the_last(tmp_path):
     class Wanders(Recipe):
         def stages(self, run):

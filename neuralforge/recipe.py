@@ -24,16 +24,17 @@ if TYPE_CHECKING:
 
 def setting(default, help: str, *, label: str = "", group: str = "Model", choices: tuple = (),
             low: float | None = None, high: float | None = None, kind: str = "", without: Any = None,
-            only_if: tuple[str, Any] | None = None) -> Any:
+            only_if: tuple[str, Any] | None = None, main: bool = False) -> Any:
     """One field of a recipe's Settings. The app builds its form, checks and explanations from this.
 
     `kind` picks a special editor: "dataset" (a registered dataset), "column" or "columns"
     (from the chosen dataset). `without` is the value that switches this part of the method off; papers
     then suggest testing the method without it. `only_if` is a (setting, value) pair: unless that setting
-    has that value, this one does nothing and the form hides it.
+    has that value, this one does nothing and the form hides it. `main` settings are always in view; the form
+    folds the others away.
     """
     meta = {"help": help, "label": label, "group": group, "choices": choices, "low": low, "high": high, "kind": kind,
-            "without": without, "only_if": only_if}
+            "without": without, "only_if": only_if, "main": main}
     if isinstance(default, list):
         return field(default_factory=lambda: list(default), metadata=meta)
     return field(default=default, metadata=meta)
@@ -46,7 +47,7 @@ class Settings:
     epochs: int = setting(
         20, "How many times the model sees the whole training set. Too few and it has not finished learning; "
         "extra epochs are safe because the best version is kept and training stops early when it stops improving.",
-        group="Training", low=1, high=100_000)
+        group="Training", low=1, high=100_000, main=True)
     batch_size: int = setting(
         256, "How many examples the model looks at before each small correction. Bigger batches run faster and give "
         "steadier steps; smaller ones are noisier, which sometimes generalises better.",
@@ -130,6 +131,21 @@ def _checked(f: dataclasses.Field, default, value):
     return str(value)
 
 
+def complete(recipe: "type[Recipe]", values: dict) -> dict:
+    """The same settings with the recipe's defaults filled in."""
+    known = recipe.Settings.__dataclass_fields__
+    return recipe.Settings.from_dict({k: v for k, v in values.items() if k in known}).to_dict()
+
+
+@dataclass(frozen=True)
+class Model:
+    """A ready-made choice of settings that people can pick by name, before anything is trained."""
+
+    name: str
+    about: str
+    settings: dict = field(default_factory=dict)
+
+
 @dataclass
 class Stage:
     """One model trained with one loss. Most recipes have one; NCM-style recipes have several.
@@ -165,6 +181,7 @@ class Recipe:
     title = ""
     about = ""
     Settings = Settings
+    models: tuple[Model, ...] = (Model("Standard", "This recipe with its usual settings."),)
 
     def stages(self, run: "Run") -> Iterator[Stage]:
         """Yield the stages in order. Each is fully trained, and its best weights are loaded,

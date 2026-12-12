@@ -11,7 +11,7 @@ import pytest
 from neuralforge import assistant, draft
 from neuralforge.compare import cautions, judge, learning_curve, methods, same_test
 from neuralforge.files import write_json
-from neuralforge.papers import PLACEHOLDER, SECTIONS, Paper, create_paper, next_step, papers, recap, steps, version_of
+from neuralforge.papers import PLACEHOLDER, SECTIONS, Paper, create_paper, next_step, options, papers, recap, start, steps, trainings, version_of
 from neuralforge.recipe import load_recipes
 
 RECIPES, _ = load_recipes()
@@ -86,6 +86,38 @@ def test_learning_curves_average_the_seeds(workspace):
     assert epochs == [1, 2] and [round(p.mean, 6) for p in points] == [0.3, 0.6] and points[1].low == 0.4
 
 
+# ---- planning
+def test_models_are_planned_before_training_and_become_trained_ones(workspace):
+    paper = create_paper(workspace, "Plan")
+    paper.set_task("puzzle", {"puzzle": "sudoku4", "train_puzzles": 128}, [])
+    offered = {o.method.name: o for o in options(paper, [], RECIPES)}
+    assert {"NCM", "Token by token"} <= set(offered) and all(o.about for o in offered.values())
+    for name in ("NCM", "Token by token"):
+        paper.plan("puzzle", offered[name].method.settings, name)
+    paper = Paper(paper.folder)
+    found = trainings(paper, paper.chosen([]))
+    assert [(t.method.name, t.done, t.wanted) for t in found] == [("NCM", 0, 3), ("Token by token", 0, 3)]
+    assert found[0].seconds_left is None and by_id(paper, workspace)["models"].state == "done"
+
+    finished(workspace, "Anything", [0.5, 0.6], **offered["NCM"].method.settings)
+    ncm, tokens = trainings(paper, paper.chosen(methods(workspace.runs())))
+    assert (ncm.method.name, ncm.done, ncm.missing.seeds) == ("NCM", 2, (2,))
+    assert ncm.seconds_left == 2.0 and tokens.seconds_left == 6.0  # two epochs of a second each, three seeds
+    start(workspace, ncm.missing)
+    ncm, _ = trainings(paper, paper.chosen(methods(workspace.runs())))
+    assert ncm.queued == 1 and not ncm.missing and ncm.to_go == 1
+
+
+def test_changing_the_problem_keeps_the_models(workspace):
+    paper = create_paper(workspace, "Plan")
+    trained = finished(workspace, "Trained", [0.5], puzzle="sudoku4", levels=2)
+    paper.choose(trained.key, True)
+    paper.plan("puzzle", RECIPES["puzzle"].Settings.from_dict({"puzzle": "sudoku4", "levels": 5}).to_dict(), "Five rounds")
+    paper.set("main", paper.chosen([trained])[1].key)
+    paper.set_task("puzzle", {"puzzle": "maze"}, paper.chosen([trained]))
+    assert [(m.name, m.settings["puzzle"], m.settings["levels"]) for m in paper.chosen([])] == [("Five rounds", "maze", 5), ("Trained", "maze", 2)]
+
+
 # ---- what is left
 def test_steps_follow_the_runs(workspace):
     paper = create_paper(workspace, "Mazes")
@@ -121,7 +153,8 @@ def test_parts_that_can_be_switched_off_become_steps_only_where_they_matter(work
     assert plan.settings["nested_dropout"] is False
     off = finished(workspace, "No nesting", [0.8] * 3, nested_dropout=False)
     paper.choose(off.key, True)
-    assert by_id(paper, workspace)["without:nested_dropout"].state == "done"
+    found = by_id(paper, workspace)
+    assert "without:nested_dropout" not in found and found[f"seeds:{off.key}"].state == "done"
 
     other = create_paper(workspace, "Q")
     other.choose(finished(workspace, "Tokens", [0.9] * 3, model="tokens").key, True)
@@ -158,7 +191,7 @@ def test_where_was_i(workspace):
     write_json(ours.runs[0].folder / "status.json", {"state": "finished", "updated": last + 60, "final": {"test_solved": 0.9}})
     again.set("deadline", time.strftime("%Y-%m-%d", time.localtime(last + 12 * 86400)))
     words = recap(again, again.chosen(methods(workspace.runs())), now=last + 2 * 86400)
-    assert words == "You were last writing Method, 2 days ago. Since then, 1 run finished. The deadline is in 10 days."
+    assert words == "You were last writing Method, 2 days ago. Since then, 1 training finished. The deadline is in 10 days."
     assert recap(create_paper(workspace, "New"), []) == ""
 
 

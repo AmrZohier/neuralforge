@@ -69,13 +69,14 @@ class Method:
     key: str
     recipe: str
     settings: dict
-    runs: list[RunRecord]
+    runs: list[RunRecord] = field(default_factory=list)
+    title: str = ""  # given when it was planned; otherwise the runs' names say it
     _histories: dict[str, History] = field(default_factory=dict, repr=False)
 
     @property
     def name(self) -> str:
-        """What the seeds' names have in common."""
-        return self.runs[0].name.rsplit(", seed ", 1)[0]
+        """Its title, or what the seeds' names have in common."""
+        return self.title or self.runs[0].name.rsplit(", seed ", 1)[0]
 
     @cached_property
     def finished(self) -> list[RunRecord]:
@@ -118,19 +119,33 @@ class Method:
         return tuple(sorted({d["sha256"] for r in self.finished for d in read_json(r.folder / "datasets.json", {}).values()}))
 
 
+def method_key(recipe: str, settings: dict) -> str:
+    """The same for every run that only differs in what isn't part of the method."""
+    return hashlib.sha256(json.dumps([recipe, _method_settings(settings)], sort_keys=True).encode()).hexdigest()[:12]
+
+
+def _method_settings(settings: dict) -> dict:
+    return {k: v for k, v in settings.items() if k not in NOT_PART_OF_THE_METHOD}
+
+
+def planned(recipe: str, settings: dict, title: str) -> Method:
+    """A method that has not been trained yet. Its key is the one its runs will have."""
+    return Method(method_key(recipe, settings), recipe, _method_settings(settings), title=title)
+
+
 def methods(runs: Iterable[RunRecord]) -> list[Method]:
     """Group runs into methods, the most recent first."""
     found: dict[str, Method] = {}
     for run in runs:
-        settings = {k: v for k, v in run.info["settings"].items() if k not in NOT_PART_OF_THE_METHOD}
-        key = hashlib.sha256(json.dumps([run.info["recipe"], settings], sort_keys=True).encode()).hexdigest()[:12]
-        found.setdefault(key, Method(key, run.info["recipe"], settings, [])).runs.append(run)
+        recipe, settings = run.info["recipe"], run.info["settings"]
+        key = method_key(recipe, settings)
+        found.setdefault(key, Method(key, recipe, _method_settings(settings))).runs.append(run)
     return list(found.values())
 
 
 def same_test(a: Method, b: Method) -> bool:
-    """Whether the two were scored on the same examples."""
-    if a.recipe != b.recipe or a.data != b.data:
+    """Whether the two are scored on the same examples."""
+    if a.recipe != b.recipe or (a.finished and b.finished and a.data != b.data):
         return False
     return all(a.settings.get(k) == b.settings.get(k) for k in THE_TEST)
 
@@ -142,6 +157,12 @@ def main_metric(chosen: list[Method]) -> str | None:
 
 def shared_metrics(chosen: list[Method]) -> list[str]:
     return [m for m in chosen[0].metrics if all(m in c.metrics for c in chosen)] if chosen else []
+
+
+def usual_seconds(m: Method) -> float | None:
+    """How long one training of this method takes, going by its finished runs."""
+    times = [sum(e["seconds"] for s in m.history(r).stages for e in s.finished) for r in m.finished]
+    return mean(times) if times else None
 
 
 def lower_is_better(metric: str) -> bool:

@@ -7,7 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from neuralforge import Recipe, Settings, Stage, setting
+from neuralforge import Model, Recipe, Settings, Stage, setting
 from neuralforge.data import Batches, Table, prepare_table
 from neuralforge.pictures import Map, actual_vs_predicted, bars, confusion
 
@@ -16,8 +16,8 @@ WATCHED_ROWS, WATCHED_COLUMNS = 2000, 60
 
 @dataclass
 class TableSettings(Settings):
-    dataset: str = setting("", "The table to learn from.", group="Data", kind="dataset")
-    target: str = setting("", "The column the model should learn to predict.", group="Data", kind="column")
+    dataset: str = setting("", "The table to learn from.", group="Data", kind="dataset", main=True)
+    target: str = setting("", "The column the model should learn to predict.", group="Data", kind="column", main=True)
     ignore: list = setting([], "Columns the model must not see. Leave out IDs, and anything you wouldn't know yet when making a "
                            "real prediction.", label="Columns to leave out", group="Data", kind="columns")
     task: str = setting("auto", "Classification picks one of several classes; regression predicts a number. Auto decides from the "
@@ -32,8 +32,8 @@ class TableSettings(Settings):
                               group="Data", low=0, high=2**31 - 1)
     hidden_size: int = setting(256, "How many units each layer has. Wider layers can learn more detail, but also memorise more.",
                                low=1, high=16384)
-    layers: int = setting(3, "How many layers the data passes through. More layers can combine inputs in more complex ways.",
-                          low=1, high=64)
+    layers: int = setting(3, "How many layers the data passes through. More layers can combine inputs in more complex ways. 0 makes a plain linear "
+                          "model.", low=0, high=64)
     dropout: float = setting(0.1, "Switches off this share of units at random while training, so the model can't lean on any single "
                              "one. The standard defence against overfitting.", low=0.0, high=0.95, without=0.0)
     class_weights: bool = setting(False, "Makes mistakes on rare classes cost more. Useful when some classes have far fewer rows.")
@@ -63,6 +63,10 @@ class TableRecipe(Recipe):
     title = "Table"
     about = "Predict one column of a CSV or Parquet file from the other columns."
     Settings = TableSettings
+    models = (Model("Standard network", "Three layers of 256. A good first choice."),
+              Model("Linear", "The simplest model there is. If a network can't beat it, the network isn't needed.", {"layers": 0, "dropout": 0.0}),
+              Model("Small network", "Two narrow layers. Quick, and hard to overfit.", {"layers": 2, "hidden_size": 64}),
+              Model("Large network", "Four layers of 1,024. Learns more detail, but also memorises more.", {"layers": 4, "hidden_size": 1024}))
 
     def stages(self, run):
         s = run.settings

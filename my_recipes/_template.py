@@ -9,14 +9,15 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from neuralforge import Recipe, Settings, Stage, setting
+from neuralforge import Model, Recipe, Settings, Stage, setting
 from neuralforge.data import Batches
 from neuralforge.pictures import curve
 
 
 @dataclass
 class WaveSettings(Settings):  # epochs, batch size, learning rate, seed and so on are already included
-    hidden_size: int = setting(64, "How many units the middle layer has.", low=1, high=4096)
+    # main=True keeps a setting in view. The others wait under "More settings".
+    hidden_size: int = setting(64, "How many units the middle layer has.", low=1, high=4096, main=True)
     noise: float = setting(0.1, "How much random error the examples have.", group="Data", low=0.0, high=10.0)
 
 
@@ -25,6 +26,9 @@ class Wave(Recipe):
     title = "Wave"
     about = "Learn a noisy sine wave from example points."
     Settings = WaveSettings
+    # Starting points, offered when you start a training or plan a paper. The first one is the usual choice.
+    models = (Model("Standard", "One middle layer of 64."),
+              Model("Tiny", "Four units. Shows what is lost with too small a model.", {"hidden_size": 4}))
 
     def stages(self, run):
         s = run.settings

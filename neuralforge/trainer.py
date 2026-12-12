@@ -4,6 +4,7 @@ from __future__ import annotations
 import itertools
 import json
 import math
+import pickle
 import time
 from pathlib import Path
 
@@ -101,7 +102,7 @@ class Run:
         for path in (self._metrics, self._watch):
             if not path.exists():
                 continue
-            lines = path.read_text(encoding="utf-8").splitlines()
+            lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip("\0")]  # zeros are left by a power cut
             kept = itertools.takewhile(lambda line: not started_over(json.loads(line)), lines)
             temp = path.with_suffix(".tmp")
             temp.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
@@ -134,7 +135,9 @@ def _train_stage(run: Run, stage: Stage) -> None:
     s = run.settings
     model = stage.model.to(run.device)
     last, best = run.checkpoint(stage.name, "last"), run.checkpoint(stage.name, "best")
-    saved = torch.load(last, map_location="cpu", weights_only=False) if last.exists() else None
+    saved = _load(last)
+    if saved and not _load(best):
+        saved = None
     if saved and saved["done"]:
         model.load_state_dict(torch.load(best, map_location=run.device)["model"])
         model.eval()
@@ -161,6 +164,8 @@ def _train_stage(run: Run, stage: Stage) -> None:
     else:
         first, best_value, since_best = 1, math.inf if stage.goal == "min" else -math.inf, 0
         run.forget_after(stage.name, 0)
+        if last.exists():
+            run.note(f"The computer stopped while stage {stage.name!r} was being saved and damaged its checkpoint, so that stage started again.")
         run.log("stage", stage=stage.name, epochs=epochs, batches=batches, monitor=stage.monitor, goal=stage.goal,
                 reference=stage.reference, about=stage.about, parameters=sum(p.numel() for p in model.parameters()), device=str(run.device))
         watcher.look(0)
@@ -240,6 +245,14 @@ def _optimizer(s: Settings, model, rate: float):
         return torch.optim.SGD(model.parameters(), lr=rate, momentum=0.9, weight_decay=s.weight_decay)
     kind = torch.optim.AdamW if s.optimizer == "adamw" else torch.optim.Adam
     return kind(model.parameters(), lr=rate, weight_decay=s.weight_decay)
+
+
+def _load(path: Path) -> dict | None:
+    """A checkpoint, or None if there is none or it can't be read."""
+    try:
+        return torch.load(path, map_location="cpu", weights_only=False)
+    except (OSError, RuntimeError, KeyError, EOFError, pickle.UnpicklingError):
+        return None
 
 
 def _save(path: Path, data: dict) -> None:
