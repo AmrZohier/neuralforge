@@ -5,6 +5,8 @@ at any size, and as a PNG for slides and documents.
 """
 from __future__ import annotations
 
+import base64
+import io
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -16,6 +18,7 @@ import scienceplots  # noqa: F401  (importing it registers its styles)
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.figure import Figure as Sheet
 from matplotlib.patches import Circle, Rectangle
+from PIL import Image
 
 from .compare import ENOUGH_SEEDS, Method, learning_curve
 from .hints import is_percentage, metric_name
@@ -25,6 +28,7 @@ from .palette import colour_of
 from .workspace import RunRecord
 
 COLUMN, PAGE = 3.5, 7.2  # inches: one column, and the full width of a two-column page
+GALLERY = 8  # small images next to each other
 GREY, LIGHT, RED = "#666666", "#d9d9d9", "#dc3c3d"
 RANGE = {True: "its 95% confidence interval", False: "its 95% confidence interval (the range of the scores where there are fewer than three seeds)"}
 BLUES = LinearSegmentedColormap.from_list("blues", ["#ffffff", SERIES[0]])
@@ -137,7 +141,7 @@ def _evolution(stage: str, frames: list[dict]) -> Figure:
     early = min(frames[1:-1], key=lambda f: abs(f["at"] - 0.1 * last))
     moments = [frames[0], early, frames[-1]]
     picture = frames[0]["pictures"][0]
-    stacked = picture["kind"] == "boards"
+    stacked = picture["kind"] in ("boards", "gallery")
     wide, high = _size(picture)
 
     def draw(sheet: Sheet) -> None:
@@ -154,6 +158,8 @@ def _size(p: dict) -> tuple[float, float]:
     match p["kind"]:
         case "bars":
             return COLUMN, 0.5 + 0.2 * len(p["names"])
+        case "gallery":
+            return PAGE, 1.15 * -(-len(p["images"]) // GALLERY)
         case "boards":
             return min(PAGE, 1.6 * len(p["boards"])), min(PAGE / len(p["boards"]), 1.6) + 0.25
         case "matrix":
@@ -256,7 +262,16 @@ def _draw_tiles(axes, board: dict, n: int) -> None:
     axes.add_patch(Circle((board["player"] % n + 0.5, board["player"] // n + 0.5), 0.26, color=SERIES[0], lw=0))
 
 
-DRAW = {"map": _draw_map, "bars": _draw_bars, "matrix": _draw_matrix, "curve": _draw_curve, "diagonal": _draw_diagonal, "boards": _draw_boards}
+def _draw_gallery(sheet: Sheet, p: dict) -> None:
+    grid = np.atleast_2d(sheet.subplots(-(-len(p["images"]) // GALLERY), GALLERY))
+    for axes in grid.flat:
+        axes.axis("off")
+    for axes, image in zip(grid.flat, p["images"]):
+        axes.imshow(np.asarray(Image.open(io.BytesIO(base64.b64decode(image["png"])))), cmap="gray", vmin=0, vmax=255)
+        axes.set_title(image["answer"] if image["right"] else f"{image['answer']}\n(is {image['real']})", fontsize=6, color="black" if image["right"] else RED)
+
+
+DRAW = {"gallery": _draw_gallery, "map": _draw_map, "bars": _draw_bars, "matrix": _draw_matrix, "curve": _draw_curve, "diagonal": _draw_diagonal, "boards": _draw_boards}
 
 
 def _slug(title: str) -> str:

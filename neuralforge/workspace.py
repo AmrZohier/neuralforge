@@ -24,6 +24,8 @@ class RunRecord:
         self.folder = folder
         self.id = folder.name
         self.info: dict = read_json(folder / "run.json")
+        if self.info["recipe"] == "table":  # runs from before there was a choice of models
+            self.info["settings"] = {"model": "mlp"} | self.info["settings"]
 
     @property
     def name(self) -> str:
@@ -53,6 +55,10 @@ class Workspace:
     @property
     def datasets(self) -> dict[str, str]:
         return read_json(self._datasets_file, {})
+
+    def datasets_of(self, kind: str) -> list[str]:
+        """The names of the tables ("dataset") or of the folders of images ("images")."""
+        return [name for name, path in self.datasets.items() if Path(path).is_dir() == (kind == "images")]
 
     def add_dataset(self, path: Path, name: str = "") -> str:
         path = Path(path).resolve()
@@ -101,7 +107,7 @@ class Workspace:
         (run.folder / "stop").unlink(missing_ok=True)
         flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
         with (run.folder / "console.log").open("ab") as console:
-            process = subprocess.Popen([_console_python(), "-m", "neuralforge.worker", str(run.folder)], cwd=PROJECT,
+            process = subprocess.Popen([console_python(), "-m", "neuralforge.worker", str(run.folder)], cwd=PROJECT,
                                        stdin=subprocess.DEVNULL, stdout=console, stderr=subprocess.STDOUT, creationflags=flags)
         # Covers the moment before the worker writes its own first status.
         write_json(run.folder / "status.json", {"state": "starting", "pid": process.pid, "pid_started": _started(process.pid)})
@@ -132,7 +138,7 @@ class Workspace:
         return None
 
 
-def _console_python() -> str:
+def console_python() -> str:
     """The app runs under pythonw.exe, which has no output at all; workers need python.exe."""
     exe = Path(sys.executable)
     return str(exe.with_name("python.exe")) if exe.name.lower() == "pythonw.exe" else str(exe)

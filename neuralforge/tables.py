@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .compare import Method, differences
 from .hints import metric_name
-from .recipe import label_of
+from .recipe import label_of, shown
 
 
 def results_rows(chosen: list[Method], metrics: list[str]) -> tuple[list[str], list[list[str]]]:
@@ -29,7 +29,7 @@ def save(chosen: list[Method], metrics: list[str], folder: Path, fields: dict) -
     _csv(folder / "results.csv", head, rows)
     _csv(folder / "every_run.csv", ["Model", "Run", "Seed", *metrics],
          [[m.name, r.id, r.info["settings"]["seed"], *(r.status["final"].get(k, "") for k in metrics)] for m in chosen for r in m.finished])
-    changed = [[label_of(fields[k]) if k in fields else k.capitalize(), *map(str, values)] for k, values in differences(chosen)]
+    changed = [[label_of(fields[k]) if k in fields else k.capitalize(), *(shown(fields.get(k), v) for v in values)] for k, values in differences(chosen)]
     if changed:
         head = ["Setting", *(m.name for m in chosen)]
         (folder / "settings.tex").write_text(latex_table(head, changed, "Settings that differ between the models.", "tab:settings"), encoding="utf-8")

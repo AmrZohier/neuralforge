@@ -5,15 +5,16 @@ from bisect import bisect_left
 from dataclasses import dataclass
 
 import pyqtgraph as pg
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEasingCurve, QPointF, Qt, QVariantAnimation
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from ..hints import METRIC_HELP, format_metric, metric_name
 from ..history import StageHistory
-from .theme import theme
+from .theme import motion_allowed, theme
 from .widgets import label
 
 pg.setConfigOptions(antialias=True)
+ZOOM_MS = 350
 
 
 @dataclass
@@ -34,6 +35,10 @@ class Chart(QWidget):
         self._reference: float | None = None
         self._reference_fits = False
         self._kept: tuple[float, float] | None = None
+        self._looks: list = []
+        self._range: tuple[float, float] | None = None
+        self._zoom = QVariantAnimation(self, duration=ZOOM_MS, easingCurve=QEasingCurve.Type.OutCubic)
+        self._zoom.valueChanged.connect(lambda at: self._plot.setYRange(at.x(), at.y(), padding=0.08))
         self._legend = label(wrap=True)
         self._legend.setTextFormat(Qt.TextFormat.RichText)
 
@@ -44,11 +49,10 @@ class Chart(QWidget):
 
         self.caption = label(METRIC_HELP.get(metric.removeprefix("val_"), ""), muted=True, wrap=True)
 
-        self._plot = pg.PlotWidget()
+        self._plot = pg.PlotWidget(enableMenu=False)
         self._plot.setFixedHeight(height)
         self._plot.setAccessibleName(f"{metric_name(metric)} chart")
         self._plot.setMouseEnabled(x=False, y=False)
-        self._plot.setMenuEnabled(False)
         self._plot.hideButtons()
         self._plot.scene().sigMouseMoved.connect(self._hover)
         self._plot.setLabel("bottom", "Epoch")
@@ -68,10 +72,30 @@ class Chart(QWidget):
 
     def show_lines(self, lines: list[Line], *, reference: float | None = None, kept: tuple[float, float] | None = None,
                    epochs: float = 1) -> None:
-        """reference is the score of a trivial guess; kept is the point of the version that was saved."""
+        """reference is the score of a trivial guess; kept is the point of the version that was saved. The same lines with
+        new points move on screen; nothing is taken away and drawn again."""
         t = theme()
         self._lines, self._kept = [x for x in lines if not x.faint and x.xs], kept
         self._has_faint = any(x.faint for x in lines)
+        looks = [(x.name, x.colour, x.faint, x.band is not None) for x in lines] + [t]
+        if looks != self._looks:
+            self._build(lines)
+            self._looks = looks
+        self._plot.setXRange(0, max(epochs, 1), padding=0.01)
+        for x, (curve, edges) in zip(lines, self._curves):
+            curve.setData(x.xs, x.ys, symbol="o" if len(x.xs) == 1 else None)  # one point is a dot, because a line needs two
+            for edge, ys in zip(edges, x.band or ()):
+                edge.setData(x.xs, ys)
+        self._reference = reference
+        self._guess.setVisible(reference is not None)
+        if reference is not None:
+            self._guess.setPos(reference)
+        self._dot.setData(*([[v] for v in kept] if kept else ([], [])))
+        self._fit(lines)
+        self._fill_legend()
+
+    def _build(self, lines: list[Line]) -> None:
+        t = theme()
         self._plot.clear()
         self._plot.setBackground(t.surface)
         for side in ("left", "bottom"):
@@ -79,29 +103,22 @@ class Chart(QWidget):
             axis.setPen(t.grid)
             axis.setTextPen(t.muted)
         self._plot.showGrid(y=True, alpha=0.15)
-        self._plot.setXRange(0, max(epochs, 1), padding=0.01)
-
+        self._curves = []
         for x in lines:
-            shade = pg.mkColor(x.colour)
+            shade, pale, edges = pg.mkColor(x.colour), pg.mkColor(x.colour), []
             shade.setAlpha(70 if x.faint else 255)
+            pale.setAlpha(45)
             if x.band:
-                edges = [pg.PlotCurveItem(x.xs, ys) for ys in x.band]
-                pale = pg.mkColor(x.colour)
-                pale.setAlpha(45)
+                edges = [pg.PlotCurveItem(), pg.PlotCurveItem()]
                 self._plot.addItem(pg.FillBetweenItem(*edges, brush=pale))
-            # One point is drawn as a dot, because a line needs two.
-            mark = {"symbol": "o", "symbolSize": 8, "symbolBrush": shade, "symbolPen": None} if len(x.xs) == 1 else {}
-            self._plot.plot(x.xs, x.ys, pen=pg.mkPen(shade, width=1 if x.faint else 2), **mark)
-        self._reference = reference
-        if reference is not None:
-            self._plot.addItem(pg.InfiniteLine(reference, angle=0, pen=pg.mkPen(t.muted, width=1, style=Qt.PenStyle.DashLine)))
-        if kept:
-            self._plot.plot([kept[0]], [kept[1]], pen=None, symbol="o", symbolSize=10, symbolBrush=t.validation,
-                            symbolPen=pg.mkPen(t.surface, width=2))
-        self._fit(lines)
+            curve = self._plot.plot([], [], pen=pg.mkPen(shade, width=1 if x.faint else 2), symbolSize=8, symbolBrush=shade, symbolPen=None)
+            self._curves.append((curve, edges))
+        self._guess = pg.InfiniteLine(0, angle=0, pen=pg.mkPen(t.muted, width=1, style=Qt.PenStyle.DashLine))
+        self._dot = self._plot.plot([], [], pen=None, symbol="o", symbolSize=10, symbolBrush=t.validation, symbolPen=pg.mkPen(t.surface, width=2))
         self._crosshair.setPen(pg.mkPen(t.muted, width=1))
-        self._plot.addItem(self._crosshair, ignoreBounds=True)
-        self._fill_legend()
+        for item in (self._guess, self._crosshair):
+            self._plot.addItem(item, ignoreBounds=True)
+        self._range = None
 
     def _fit(self, lines: list[Line]) -> None:
         """Fit the view to the averaged lines. An early spike in the raw loss, or a guess that is far worse than the model,
@@ -115,7 +132,20 @@ class Chart(QWidget):
         if high - low < 1e-6 * abs(high):
             low, high = low - 0.05 * abs(low), high + 0.05 * abs(high)
         self._reference_fits = self._reference is not None and low <= self._reference <= high
-        self._plot.setYRange(low, high, padding=0.08)
+        self._zoom_to(low, high)
+
+    def _zoom_to(self, low: float, high: float) -> None:
+        """Glide to a new range rather than jump."""
+        if self._range == (low, high):
+            return
+        before, self._range = self._range, (low, high)
+        self._zoom.stop()
+        if not before or not self.isVisible() or not motion_allowed():
+            self._plot.setYRange(low, high, padding=0.08)
+            return
+        self._zoom.setStartValue(QPointF(*before))
+        self._zoom.setEndValue(QPointF(low, high))
+        self._zoom.start()
 
     def _fill_legend(self, at: int | None = None) -> None:
         """Names the lines. With `at`, also gives their values at that epoch."""

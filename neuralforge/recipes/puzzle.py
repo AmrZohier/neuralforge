@@ -9,7 +9,7 @@ import numpy as np
 import torch
 
 from neuralforge import Model, Recipe, Settings, Stage, setting
-from neuralforge.data import Batches
+from neuralforge.batches import Batches
 from neuralforge.files import replace
 from neuralforge.hints import Hint
 from neuralforge.ncm import ConceptGenerator, ConceptTokenizer, TokenByToken, matching_width

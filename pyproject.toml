@@ -4,7 +4,7 @@ version = "0.2.0"
 description = "A native Windows station for training, understanding and comparing PyTorch models"
 requires-python = ">=3.12"
 license = "MIT"
-dependencies = ["torch>=2.6", "numpy", "pandas", "pyarrow", "psutil", "PySide6-Essentials>=6.8", "pyqtgraph>=0.14",
+dependencies = ["torch>=2.6", "numpy", "pandas", "pyarrow", "pillow", "psutil", "PySide6-Essentials>=6.8", "pyqtgraph>=0.14",
                 "matplotlib>=3.9", "SciencePlots>=2.1"]
 
 [project.optional-dependencies]

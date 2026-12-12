@@ -84,3 +84,9 @@ def test_every_state_has_an_explanation(tmp_path):
     assert "broke down" in explain_now(history(tmp_path, diverged=True), "failed")
     running = history(tmp_path, FALLING, FALLING, accuracy=0.9)
     assert "90.0%" in explain_now(running, "running") and "50.0%" in explain_now(running, "running")
+
+
+def test_a_run_from_before_a_setting_existed_still_gets_hints(tmp_path):
+    jumpy = [1.0, 0.3, 1.0, 0.3, 1.0, 0.3, 1.0, 0.3]
+    h = history(tmp_path, jumpy, jumpy)
+    assert [x.title for x in advise(h, {}, "running")] == [x.title for x in advise(h, SETTINGS, "running")]

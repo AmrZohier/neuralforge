@@ -10,7 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from neuralforge import Model, Recipe, Settings, Stage, setting
-from neuralforge.data import Batches
+from neuralforge.batches import Batches
 from neuralforge.pictures import curve
 
 

@@ -54,9 +54,12 @@ QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus, QComboBox:focus, QDateEdi
 QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled, QDateEdit:disabled {{ color: {faint}; }}
 QComboBox::drop-down, QDateEdit::drop-down {{ border: none; width: 28px; }}
 QComboBox::down-arrow, QDateEdit::down-arrow {{ image: url({icons}/down.svg); width: 12px; height: 12px; }}
+QComboBox {{ combobox-popup: 0; }}
+QComboBoxPrivateContainer {{ background: {raised}; border: 1px solid {line}; border-radius: 8px; }}
 QComboBox QAbstractItemView {{ background: {raised}; border: 1px solid {line}; border-radius: 8px; padding: 4px; outline: none;
   selection-background-color: {hover}; selection-color: {ink}; }}
-QComboBox QAbstractItemView::item {{ min-height: 28px; padding: 0 8px; border-radius: 5px; }}
+QComboBox QAbstractItemView::item {{ min-height: 28px; padding: 0 8px; border-radius: 5px; border: none; }}
+QComboBox QAbstractItemView::item:hover, QComboBox QAbstractItemView::item:selected {{ background: {hover}; color: {ink}; }}
 QSpinBox::up-button, QSpinBox::down-button {{ border: none; width: 24px; subcontrol-origin: border; }}
 QSpinBox::up-button {{ subcontrol-position: top right; margin-top: 3px; }}
 QSpinBox::down-button {{ subcontrol-position: bottom right; margin-bottom: 3px; }}
@@ -83,13 +86,18 @@ QListWidget::item:hover {{ background: {hover}; }}
 QListWidget::item:selected {{ background: {selected}; color: {ink}; }}
 QListWidget[boxed="true"] {{ background: {field}; border: 1px solid {line}; border-radius: 7px; padding: 4px; }}
 QListWidget[boxed="true"]::item {{ padding: 4px 6px; }}
+QTreeWidget {{ background: transparent; border: none; outline: none; show-decoration-selected: 0; }}
+QTreeWidget::item {{ padding: 5px 6px; }}
+QTreeWidget::item:hover {{ background: {hover}; }}
+QTreeWidget::item:selected {{ background: {selected}; color: {ink}; }}
+QTreeWidget::branch:selected {{ background: {selected}; }}
+QTreeWidget::branch:has-children:closed {{ image: url({icons}/right.svg); padding: 0 2px; }}
+QTreeWidget::branch:has-children:open {{ image: url({icons}/down.svg); padding: 0 2px; }}
 QTableWidget {{ background: transparent; border: none; outline: none; selection-background-color: {hover}; selection-color: {ink}; }}
 QTableWidget::item {{ border-bottom: 1px solid {grid}; }}
 QHeaderView {{ background: transparent; }}
 QHeaderView::section {{ background: transparent; color: {muted}; border: none; border-bottom: 1px solid {line}; padding: 7px 10px; }}
 
-QProgressBar {{ background: {line}; border: none; border-radius: 3px; max-height: 6px; min-height: 6px; }}
-QProgressBar::chunk {{ background: {accent}; border-radius: 3px; }}
 QSlider::groove:horizontal {{ background: {line}; height: 4px; border-radius: 2px; }}
 QSlider::sub-page:horizontal {{ background: {accent}; border-radius: 2px; }}
 QSlider::handle:horizontal {{ background: {accent}; width: 16px; height: 16px; margin: -6px 0; border-radius: 8px; }}

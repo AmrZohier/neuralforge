@@ -15,7 +15,7 @@ from . import assistant
 from .compare import THE_TEST, Method, lower_is_better, main_metric, method_key, planned, same_test
 from .hints import METRIC_HELP, format_metric, is_percentage, metric_name
 from .history import History, StageHistory
-from .recipe import Recipe, applies, complete, label_of
+from .recipe import Recipe, applies, complete, label_of, phrase, shown
 
 A_LEAP = 0.10  # ten points in one epoch, for scores that are percentages
 A_PLUNGE = 0.35  # a third of the loss gone in one epoch, for the rest
@@ -75,7 +75,7 @@ def _another_test(this: Method, earlier: list[Method], recipe: type[Recipe]) -> 
         differs = [k for k in THE_TEST if this.settings.get(k) != before.get(k)]
         if differs and not {"dataset", "target", "puzzle"} & set(differs):
             fields = recipe.Settings.__dataclass_fields__
-            words = ", ".join(f"{label_of(fields[k]).lower()} {_shown(before[k])} there and {_shown(this.settings[k])} here" for k in differs)
+            words = ", ".join(f"{phrase(fields[k])} {shown(fields[k], before[k])} there and {shown(fields[k], this.settings[k])} here" for k in differs)
             yield Moment("another_test", "tip", f"This can't be compared with {other.name}",
                          f"They were tested on different examples ({words}), so a small gap says nothing about which model is better. To compare them, "
                          "train one again with the other's test settings.", "Result")
@@ -221,7 +221,7 @@ def _against_its_seeds(final: dict, me: Method) -> Iterator[Moment]:
 def _changed(settings: dict, before: dict, recipe: type[Recipe], matters_in=all) -> list[str]:
     """The settings that differ and do something in both models, or with `matters_in=any` in at least one."""
     now, then, fields = complete(recipe, settings), complete(recipe, before), recipe.Settings.__dataclass_fields__
-    return [k for k in now if k not in ("seed", "device", *THE_TEST) and now[k] != then[k] and matters_in(applies(fields[k], x) for x in (now, then))]
+    return [k for k in {**now, **then} if k not in ("seed", "device", *THE_TEST) and now.get(k) != then.get(k) and matters_in(applies(fields[k], x) for x in (now, then))]
 
 
 def what_changed(settings: dict, before: dict, recipe: type[Recipe]) -> str:
@@ -230,21 +230,17 @@ def what_changed(settings: dict, before: dict, recipe: type[Recipe]) -> str:
     changed = _changed(settings, before, recipe)
     if not changed:
         return "No setting differs between them."
-    words = ", ".join(f"{label_of(fields[k]).lower()} ({_shown(then[k])} before, {_shown(now[k])} now)" for k in changed)
+    words = ", ".join(f"{phrase(fields[k])} ({shown(fields[k], then[k])} before, {shown(fields[k], now[k])} now)" for k in changed)
     if len(changed) > TOO_MANY_CHANGES:
         return f"{len(changed)} settings differ: {words}. With this many changes at once, nobody can say which one did it. Change one at a time to find out."
     return f"What changed: {words}." + (f" {fields[changed[0]].metadata['help']}" if len(changed) == 1 else "")
-
-
-def _shown(value) -> str:
-    return "on" if value is True else "off" if value is False else ", ".join(value) or "none" if isinstance(value, list) else str(value)
 
 
 # ---- the AI
 def situation(history: History, settings: dict, recipe: type[Recipe]) -> str:
     """What the AI needs to know about a run."""
     fields, now = recipe.Settings.__dataclass_fields__, complete(recipe, settings)
-    lines = [f"The task: {recipe.about}", "Settings: " + ", ".join(f"{label_of(fields[k]).lower()} {_shown(v)}" for k, v in now.items()
+    lines = [f"The task: {recipe.about}", "Settings: " + ", ".join(f"{phrase(fields[k])} {shown(fields[k], v)}" for k, v in now.items()
                                                                     if v not in ("", []) and applies(fields[k], now)),
              "What the model settings mean:", *(f"- {label_of(fields[k])}: {fields[k].metadata['help']}" for k in now
                                                 if fields[k].metadata["group"] == "Model" and applies(fields[k], now))]

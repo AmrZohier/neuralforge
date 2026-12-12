@@ -76,14 +76,14 @@ def write(model: str, section: str, purpose: str, facts: str, current: str = "",
     yield from chat(model, RULES, task, words=450, gpu_busy=gpu_busy)
 
 
-def chat(model: str, rules: str, task: str, *, words: int, gpu_busy: bool = False) -> Iterator[str]:
+def chat(model: str, rules: str, task: str, *, words: int, gpu_busy: bool = False, shape: dict | None = None) -> Iterator[str]:
     """Yield an answer piece by piece. With `gpu_busy` it runs on half of the processor, so it can't take memory or much
-    time from a training run."""
+    time from a training run. `shape` is a JSON schema the answer must follow."""
     options = {"temperature": 0.3, "num_ctx": 8192, "num_predict": round(words * 1.6)}
     if gpu_busy:
         options |= {"num_gpu": 0, "num_thread": max(1, (os.cpu_count() or 2) // 4)}
     body = {"model": model, "messages": [{"role": "system", "content": rules}, {"role": "user", "content": task}], "stream": True, "think": False,
-            "keep_alive": "2m", "options": options}
+            "keep_alive": "2m", "options": options} | ({"format": shape} if shape else {})
     request = urllib.request.Request(f"{SERVER}/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=300) as answer:

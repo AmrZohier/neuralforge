@@ -1,21 +1,27 @@
 """The main window: where to go on the left, with what is training now under it, and one page on the right."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QFile, QSettings, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QMainWindow, QMessageBox, QProgressBar, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QMainWindow, QMessageBox, QStackedWidget, QVBoxLayout, QWidget
 
+from ..architectures import Architecture
 from ..coach import Moment
+from ..compare import methods
 from ..history import History
 from ..recipe import load_recipes
 from ..workspace import ACTIVE, RunRecord, Workspace
 from .coach_panel import Coach
 from .compare_page import ComparePage
 from .data_page import DataPage
+from .model_editor import ModelEditor
+from .models_page import ModelsPage
 from .new_run_page import NewRunPage
 from .papers_page import PapersPage
+from .progress import SmoothBar
 from .run_page import RunPage
 from .runs_page import RunsPage
 from .style import apply_style
@@ -41,8 +47,7 @@ class NowTraining(QWidget):
         self._before = ""  # how the training before this one ended
         box, column = panel(spacing=6, margin=12)
         self._name = label(bold=True, wrap=True)
-        self._bar = QProgressBar()
-        self._bar.setTextVisible(False)
+        self._bar = SmoothBar()
         self._said = label(size=-0.5, muted=True, wrap=True)
         self._said.setAlignment(Qt.AlignmentFlag.AlignTop)
         self._said.setMinimumHeight(2 * self._said.fontMetrics().lineSpacing())  # so the card doesn't jump when the words change
@@ -75,9 +80,7 @@ class NowTraining(QWidget):
         self._said.setText(found[0].title if found else self._before or "Just started")
         stage = self._history.stages[-1] if self._history.stages else None
         self._bar.setVisible(live)
-        self._bar.setRange(0, 1000 if stage else 0)
-        if stage:
-            self._bar.setValue(round(1000 * stage.progress / stage.epochs))
+        self._bar.show_progress(stage.progress / stage.epochs if stage else None)
         waiting = sum(r.status["state"] == "queued" for r in runs)
         self._waiting.setText(f"{waiting} more waiting")
         self._waiting.setVisible(bool(waiting))
@@ -109,11 +112,13 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.setMinimumSize(980, 640)
         recipes, self.problems = load_recipes()
+        self._recipes = recipes  # every page has this same dictionary
 
         self._new = button("New training", lambda: self.show_new_run(), kind="primary")
         self._new.setShortcut(QKeySequence.StandardKey.New)
         self._places = {"runs": button("Trainings", self.show_runs, kind="nav"), "paper": button("Papers", self.show_papers, kind="nav"),
-                        "compare": button("Compare", self.show_compare, kind="nav"), "data": button("Data", self.show_data, kind="nav")}
+                        "compare": button("Compare", self.show_compare, kind="nav"), "models": button("Models", lambda: self.show_models(), kind="nav"),
+                        "data": button("Data", self.show_data, kind="nav")}
         self.coach = Coach(recipes)
         self._now = NowTraining(self.coach)
         side = QWidget()
@@ -138,8 +143,10 @@ class MainWindow(QMainWindow):
         self.run_page = RunPage(recipes, self.coach, explain=settings.value("captions", False, type=bool))
         self.new_page = NewRunPage(workspace, recipes)
         self.data_page = DataPage(workspace)
+        self.models_page = ModelsPage(workspace)
+        self.editor = ModelEditor(workspace)
         self.pages = QStackedWidget()
-        for page in (self.runs_page, self.run_page, self.new_page, self.data_page, self.compare_page, self.papers_page):
+        for page in (self.runs_page, self.run_page, self.new_page, self.data_page, self.compare_page, self.papers_page, self.models_page, self.editor):
             self.pages.addWidget(page)
         whole = QWidget()
         layout = QHBoxLayout(whole)
@@ -163,7 +170,15 @@ class MainWindow(QMainWindow):
         self.run_page.delete.connect(self._delete_run)
         self.new_page.created.connect(self._runs_created)
         self.new_page.add_data.connect(self._add_data_for_run)
-        self.data_page.use.connect(lambda name: self.show_new_run(settings={"dataset": name}))
+        self.data_page.use.connect(lambda name, recipe: self.show_new_run(recipe=recipe, settings={"dataset": name}))
+        self.models_page.add.connect(lambda: self._edit_model())
+        self.models_page.edit.connect(lambda model: self._edit_model(model=model))
+        self.models_page.train.connect(lambda kind, model: self.show_new_run(recipe=kind, settings={"model": model}))
+        self.models_page.changed.connect(self._reload_models)
+        self.editor.saved.connect(self._model_saved)
+        self.editor.cancelled.connect(lambda: self._after_editor(None))
+        self.new_page.add_model.connect(self._add_model_for_run)
+        self.papers_page.add_model.connect(self._add_model_for_paper)
 
         self.compare_page.start_paper.connect(self._start_paper)
         self.papers_page.runs_added.connect(self.tick)
@@ -202,6 +217,10 @@ class MainWindow(QMainWindow):
     def show_data(self) -> None:
         self.data_page.reload()
         self._go(self.data_page, "data")
+
+    def show_models(self, select: str = "") -> None:
+        self.models_page.reload(select)
+        self._go(self.models_page, "models")
 
     def show_compare(self) -> None:
         self.compare_page.refresh(self._workspace.runs())
@@ -267,9 +286,35 @@ class MainWindow(QMainWindow):
         self.tick()
         self.show_runs()
 
-    def _add_data_for_run(self) -> None:
+    def _add_data_for_run(self, kind: str) -> None:
         self.show_data()
-        self.data_page.choose_file()
+        (self.data_page.choose_folder if kind == "images" else self.data_page.choose_file)()
+
+    def _edit_model(self, kind: str = "table", model: Architecture | None = None, after: Callable[[Architecture | None], None] | None = None) -> None:
+        """`after` goes back to where the user was, with the new model, or None when they cancelled."""
+        self._after_editor = after or (lambda saved: self.show_models(saved.id if saved else ""))
+        self.editor.open(kind, model)
+        self._go(self.editor, "models")
+
+    def _reload_models(self) -> None:
+        self._recipes.update(load_recipes()[0])
+
+    def _model_saved(self, model: Architecture) -> None:
+        self._reload_models()
+        self._after_editor(model)
+
+    def _add_model_for_run(self, kind: str) -> None:
+        def back(model: Architecture | None) -> None:
+            if model and kind in model.reads:
+                self.new_page.choose_model(model.id)
+            self._go(self.new_page)
+        self._edit_model(kind, after=back)
+
+    def _add_model_for_paper(self, kind: str) -> None:
+        def back(model: Architecture | None) -> None:
+            self._go(self.papers_page, "paper")
+            self.papers_page.choosing.refresh(methods(self._workspace.runs()))
+        self._edit_model(kind, after=back)
 
     # ---- window
     def _restyle(self) -> None:
@@ -278,7 +323,7 @@ class MainWindow(QMainWindow):
         for name, place in self._places.items():
             show_icon(place, name)
         recolour(self)
-        for page in (self.run_page, self.compare_page, self.papers_page):
+        for page in (self.run_page, self.compare_page, self.papers_page, self.models_page, self.editor):
             page.restyle()
 
     def dragEnterEvent(self, event) -> None:

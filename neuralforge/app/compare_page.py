@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QListWidget, QListWidgetI
 from ..compare import (Method, cautions, differences, learning_curve, main_metric, methods, same_test, shared_metrics, verdicts)
 from ..draft import save_comparison
 from ..hints import metric_name
-from ..recipe import Recipe, label_of
+from ..recipe import Recipe, label_of, shown
 from ..workspace import RunRecord, Workspace
 from .background import in_background
 from .charts import Chart, Line
@@ -225,7 +225,7 @@ class ComparePage(QWidget):
         self._fill(self._table_box, ["Model", "Parameters", "Seeds", *map(metric_name, metrics)],
                    [(m.name, f"{m.parameters:,}", str(len(m.seeds)), *(m.score(k).text for k in metrics)) for m in chosen])
         fields = {k: f for m in chosen if m.recipe in self._recipes for k, f in self._recipes[m.recipe].Settings.__dataclass_fields__.items()}
-        changed = [(label_of(fields[k]) if k in fields else k.capitalize(), *map(_shown, values)) for k, values in differences(chosen)]
+        changed = [(label_of(fields[k]) if k in fields else k.capitalize(), *(shown(fields.get(k), v) for v in values)) for k, values in differences(chosen)]
         self._changes_title.setVisible(bool(changed))
         self._fill(self._changes_box, ["Setting", *(m.name for m in chosen)], changed)
 
@@ -276,9 +276,3 @@ class ComparePage(QWidget):
 def worth_comparing(every: list[Method]) -> list[Method]:
     """The newest model and the others scored on the same test, up to six."""
     return [m for m in every if m is every[0] or same_test(every[0], m)][:6]
-
-
-def _shown(value) -> str:
-    if isinstance(value, bool):
-        return "on" if value else "off"
-    return "not used" if value is None else ", ".join(value) or "none" if isinstance(value, list) else str(value)

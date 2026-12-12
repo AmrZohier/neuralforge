@@ -141,17 +141,20 @@ class NoteView(QFrame):
             more.addWidget(thought)
         if note.changes:
             more.addWidget(button("Set up a run with this fix", lambda: try_fix(dict(note.changes))), alignment=Qt.AlignmentFlag.AlignLeft)
-        self._more.setVisible(is_open)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(head)
         layout.addWidget(self._more)
+        self._more.setVisible(is_open)  # only now: a widget without a parent would open as a window of its own
 
     def resizeEvent(self, event) -> None:
         """A button doesn't grow with the wrapped text inside it, so it is told how tall to be."""
         super().resizeEvent(event)
         self._head.setMinimumHeight(self._head.layout().heightForWidth(self.width()))
+
+    def open(self, on: bool) -> None:
+        self._more.setVisible(on)
 
     def _toggle(self, toggled: Callable[[bool], None]) -> None:
         on = not self._more.isVisible()
@@ -166,6 +169,7 @@ class CoachPanel(QWidget):
     def __init__(self):
         super().__init__()
         self._notes: list[Note] = []
+        self._shown: list[tuple[Note, NoteView]] = []
         self._open: dict[str, bool] = {}  # what the user opened or closed
         self._all = False
         self._list = QVBoxLayout()
@@ -193,7 +197,7 @@ class CoachPanel(QWidget):
 
     def start_over(self) -> None:
         """Another run is shown."""
-        self._notes, self._open, self._all = [], {}, False
+        self._notes, self._open, self._all, self._shown = [], {}, False, []
         self._question.clear()
         self.say("")
         empty(self._list)
@@ -216,19 +220,32 @@ class CoachPanel(QWidget):
         return Note(m.level, m.title, m.when, (m.body,), said["why"].get(m.id, ""))
 
     def _draw(self, live: bool = False) -> None:
+        """Notes that haven't changed stay as they are, so nothing on screen moves without a reason."""
+        self.setUpdatesEnabled(False)
+        kept = {note: view for note, view in self._shown}
+        shown = self._notes if self._all else self._notes[:OLDER + 1]
+        for view in (view for note, view in kept.items() if note in shown):
+            self._list.removeWidget(view)
         empty(self._list)
+        self._shown = []
         if not self._notes:
             self._list.addWidget(label("I'm watching. I'll speak up when something happens." if live else "Nothing to say about this one yet.",
                                        muted=True, wrap=True))
-        shown = self._notes if self._all else self._notes[:OLDER + 1]
         for i, note in enumerate(shown):
             key = note.title + note.when
-            self._list.addWidget(NoteView(note, self._open.get(key, i == 0), lambda on, key=key: self._open.update({key: on}), self.try_fix.emit))
+            view = kept.get(note) or NoteView(note, self._open.get(key, i == 0), lambda on, key=key: self._open.update({key: on}), self.try_fix.emit)
+            if key not in self._open:
+                view.open(i == 0)
+            self._shown.append((note, view))
+            self._list.addWidget(view)
         if len(shown) < len(self._notes):
             self._list.addWidget(button(f"Show {len(self._notes) - len(shown)} earlier", self._show_all, kind="quiet"),
                                  alignment=Qt.AlignmentFlag.AlignLeft)
+        self.setUpdatesEnabled(True)
 
     def restyle(self) -> None:
+        empty(self._list)
+        self._shown = []
         self._draw()
 
     def _show_all(self) -> None:

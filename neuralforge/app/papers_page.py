@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QHBoxLayout, QIn
 from .. import draft
 from ..compare import Method, methods
 from ..papers import Paper, Plan, Step, create_paper, papers, recap, start, version_of
+from ..project import export_code
 from ..recipe import Recipe
 from ..workspace import ACTIVE, RunRecord, Workspace
 from .background import in_background
@@ -19,12 +20,14 @@ from .widgets import button, label
 from .write_tab import SAVE_AFTER_MS, WriteTab
 
 MAKING = "Drawing the figures…"
+PICTURES = "Double-click a figure to open its PDF."
 
 
 class PapersPage(QWidget):
     runs_added = Signal()
     open_run = Signal(object)
-    add_data = Signal()
+    add_data = Signal(str)
+    add_model = Signal(str)
 
     def __init__(self, workspace: Workspace, recipes: dict[str, type[Recipe]]):
         super().__init__()
@@ -106,6 +109,7 @@ class PapersPage(QWidget):
         self.choosing.changed.connect(self._show_everything)
         self.choosing.finished.connect(lambda: self._views.setCurrentIndex(0))
         self.choosing.add_data.connect(self.add_data)
+        self.choosing.add_model.connect(self.add_model)
         self._views = QStackedWidget()
         self._views.addWidget(main)
         self._views.addWidget(self.choosing)
@@ -116,11 +120,13 @@ class PapersPage(QWidget):
 
     # ---- building
     def _build_figures(self) -> QWidget:
-        self._make = button("Make the figures and tables", lambda: self._draw_files(draft.make_figures))
-        self._export = button("Export the paper", lambda: self._draw_files(draft.export),
+        self._make = button("Make the figures and tables", lambda: self._make_files(draft.make_figures, PICTURES))
+        self._export = button("Export the paper", lambda: self._make_files(draft.export, "Saved paper.tex and paper.md in {folder}"),
                               tip="Saves paper.tex for LaTeX or Overleaf, and paper.md, next to the figures")
+        self._export_code = button("Export the code", lambda: self._make_files(export_code, "Saved the code in {folder}", "Saving the code…"),
+                                   tip="Saves a project with the models, their settings and their results, that runs without this app")
         row = QHBoxLayout()
-        for widget in (self._make, self._export, button("Open the folder", self._open_the_folder, kind="quiet")):
+        for widget in (self._make, self._export, self._export_code, button("Open the folder", self._open_the_folder, kind="quiet")):
             row.addWidget(widget)
         row.addStretch()
         self._figures_say = label(muted=True, wrap=True)
@@ -350,27 +356,25 @@ class PapersPage(QWidget):
         for path in [*sorted(folder.glob("*.png")), *sorted(folder.glob("our_model/*.png"))]:
             item = QListWidgetItem(QIcon(str(path)), path.stem.replace("_", " ").capitalize(), self.figures)
             item.setData(Qt.ItemDataRole.UserRole, str(path.with_suffix(".pdf")))
-        if self._figures_say.text() != MAKING:
+        if self._make.isEnabled():  # nothing is being made right now
             made = self._paper.get("figures_of")
-            self._figures_say.setText("Nothing has been made yet." if not made else "Double-click a figure to open its PDF."
+            self._figures_say.setText("Nothing has been made yet." if not made else PICTURES
                                       if made == version_of(self._chosen()) else "The results changed since these were made.")
 
-    def _draw_files(self, make) -> None:
-        """`make` writes files for the paper, which takes a few seconds."""
+    def _make_files(self, make, done: str, meanwhile: str = MAKING) -> None:
+        """`make` writes files for the paper, which takes a few seconds, and returns their folder."""
         self.save()
         paper, chosen = self._paper, self._chosen()
-        self._make.setEnabled(False)
-        self._export.setEnabled(False)
-        self._figures_say.setText(MAKING)
+        for widget in (self._make, self._export, self._export_code):
+            widget.setEnabled(False)
+        self._figures_say.setText(meanwhile)
 
         def over(message: str) -> None:
-            self._make.setEnabled(True)
-            self._export.setEnabled(True)
-            self._figures_say.setText(message)
+            for widget in (self._make, self._export, self._export_code):
+                widget.setEnabled(True)
             if self._paper is paper:
                 self._show_figures()
                 self._show_plan()
+                self._figures_say.setText(message)
 
-        in_background(lambda: make(paper, chosen, self._recipes),
-                      lambda folder: over(f"Saved paper.tex and paper.md in {folder}" if make is draft.export else "Double-click a figure to open its PDF."),
-                      lambda problem: over(f"That didn't work: {problem}"))
+        in_background(lambda: make(paper, chosen, self._recipes), lambda folder: over(done.format(folder=folder)), lambda problem: over(f"That didn't work: {problem}"))

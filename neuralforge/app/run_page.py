@@ -5,19 +5,21 @@ import time
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QMenu, QMessageBox, QProgressBar, QTabWidget, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QMenu, QMessageBox, QTabWidget, QToolButton, QVBoxLayout, QWidget
 
-from ..compare import methods
+from ..compare import Method, methods
 from ..hints import METRIC_HELP, advise, explain_now, format_metric, metric_name
 from ..history import History, StageHistory
-from ..recipe import Recipe, label_of
+from ..recipe import Recipe, label_of, shown
 from ..workspace import ACTIVE, RunRecord
 from .background import in_background
 from .charts import Chart, draw_stage
+from .code_tab import CodeTab
 from .coach_panel import Coach, CoachPanel
+from .progress import LiveProgress
 from .theme import icon
 from .watch_tab import WatchTab
-from .widgets import button, duration, fill, label, scrolling, show_icon, simple_table
+from .widgets import button, fill, label, scrolling, show_icon, simple_table
 
 
 class RunPage(QWidget):
@@ -67,12 +69,10 @@ class RunPage(QWidget):
             names.addWidget(widget)
 
         self._now = label(size=0.5, wrap=True)
-        self._progress = QProgressBar()
-        self._progress.setTextVisible(False)
-        self._progress_text = label(muted=True)
+        self._progress = LiveProgress()
 
         self._stage = QComboBox()
-        self._stage.currentIndexChanged.connect(lambda: self._draw(force=True))
+        self._stage.currentIndexChanged.connect(lambda: self._draw())
         self._explain = QCheckBox("Explain")
         self._explain.setToolTip("Adds a few words about what each picture and chart means")
         self._explain.setChecked(explain)
@@ -95,16 +95,19 @@ class RunPage(QWidget):
         self._watch = WatchTab()
         self._watch.explain(explain)
         self._tabs.setCornerWidget(self._explain)
-        for tab, name in ((self._watch, "Watch"), (scrolling(charts), "Charts"), (self._results, "Results"), (self._settings, "Settings")):
+        self._charts_tab = scrolling(charts)
+        self._code = CodeTab(recipes)
+        for tab, name in ((self._watch, "Watch"), (self._charts_tab, "Charts"), (self._results, "Results"), (self._settings, "Settings"), (self._code, "Code")):
             self._tabs.addTab(tab, name)
         self._coach_panel = CoachPanel()
         self._coach_panel.try_fix.connect(lambda changes: self.copy.emit(self.run, changes))
         self._coach_panel.asked.connect(self._ask_coach)
         coach.spoke.connect(self._coach_spoke)
+        self._tabs.currentChanged.connect(lambda: (self._draw(), self._show_code()))
 
         left = QVBoxLayout()
         left.setSpacing(10)
-        for widget in (self._now, self._progress, self._progress_text):
+        for widget in (self._now, self._progress):
             left.addWidget(widget)
         left.addSpacing(4)
         left.addWidget(self._tabs, 1)
@@ -138,6 +141,7 @@ class RunPage(QWidget):
         self._subtitle.setText("  ·  ".join(x for x in about if x))
         self._fill_settings(recipe)
         self._coach_panel.start_over()
+        self._progress.forget()
         self._stage.clear()
         self._clear_charts()
         self._watch.show_run(run.folder)
@@ -176,10 +180,22 @@ class RunPage(QWidget):
             self._stage.setVisible(self._stage.count() > 1)
             self._draw()
             self._fill_results()
+        self._show_code()
+
+    @property
+    def _method(self) -> Method:
+        return next(m for m in methods(self._runs) if any(r.id == self.run.id for r in m.runs))
+
+    def _show_code(self) -> None:
+        """Costs nothing while another tab is open. Code needs the room, so the coach steps aside."""
+        reading = self._tabs.currentWidget() is self._code
+        self._coach_panel.setVisible(not reading)
+        if self.run and reading:
+            self._code.show_method(self._method)
 
     def _show_siblings(self) -> None:
         """The other seeds of the same model, to switch between."""
-        mine = next(m for m in methods(self._runs) if any(r.id == self.run.id for r in m.runs))
+        mine = self._method
         self._title.setText(mine.name)
         siblings = sorted(mine.runs, key=lambda r: r.info["settings"].get("seed", 0))
         if [self._seed.itemData(i).id for i in range(self._seed.count())] != [r.id for r in siblings]:
@@ -213,6 +229,7 @@ class RunPage(QWidget):
         show_icon(self._back, "back")
         self._more.setIcon(icon("more"))
         self._watch.restyle()
+        self._code.restyle()
         self._coach_panel.restyle()
         self.refresh(self._runs, force=True)
 
@@ -220,21 +237,21 @@ class RunPage(QWidget):
         stage = self._history.stages[-1] if self._history.stages else None
         running = state in ACTIVE
         self._progress.setVisible(running)
-        self._progress_text.setVisible(running)
         if not running:
             return
         if not stage:
-            self._progress.setRange(0, 0)
-            self._progress_text.setText("Starting")
+            self._progress.starting()
             return
-        self._progress.setRange(0, 1000)
-        self._progress.setValue(int(1000 * stage.progress / stage.epochs))
-        text = f"Epoch {min(int(stage.progress) + 1, stage.epochs)} of {stage.epochs}"
+        left = None
+        best = latest = ("–", "First score after this epoch")
         if stage.finished:
             recent = [e["seconds"] for e in stage.finished[-5:]]
             left = (stage.epochs - stage.progress) * sum(recent) / len(recent)
-            text += f"  ·  at most {duration(left)} left"
-        self._progress_text.setText(f"{text}  ·  training on the {'GPU' if stage.device.startswith('cuda') else 'processor'}")
+            metric = _headline(list(stage.finished[0]["val"]), stage.monitor)
+            name = metric_name(metric).lower()
+            best = (format_metric(metric, stage.best["val"][metric]), f"Version kept, epoch {stage.best['epoch']}")
+            latest = (format_metric(metric, stage.finished[-1]["val"][metric]), f"Latest {name}")
+        self._progress.show_stage(stage.progress, stage.epochs, best, latest, left, stage.name if len(self._history.stages) > 1 else "")
 
     def _save_figures(self) -> None:
         run = self.run
@@ -253,9 +270,10 @@ class RunPage(QWidget):
         in_background(draw, saved, failed)
 
     # ---- charts
-    def _draw(self, force: bool = False) -> None:
+    def _draw(self) -> None:
+        """Costs nothing while another tab is open."""
         index = self._stage.currentIndex()
-        if not self._history or index < 0 or index >= len(self._history.stages):
+        if self._tabs.currentWidget() is not self._charts_tab or not self._history or index < 0 or index >= len(self._history.stages):
             return
         stage = self._history.stages[index]
         metrics = list(stage.finished[0]["val"]) if stage.finished else ["val_loss"]
@@ -304,9 +322,13 @@ class RunPage(QWidget):
         rows = []
         for name, value in self.run.info["settings"].items():
             field = fields.get(name)
-            shown = ", ".join(value) if isinstance(value, list) else str(value)
-            rows.append((label_of(field) if field else name, shown or "none", field.metadata["help"] if field else ""))
+            rows.append((label_of(field) if field else name, shown(field, value), field.metadata["help"] if field else ""))
         fill(self._settings, rows)
+
+
+def _headline(metrics: list[str], monitor: str) -> str:
+    """The score people understand best: a share of right answers if there is one."""
+    return next((m for m in ("val_accuracy", "val_solved", "val_r2") if m in metrics), monitor)
 
 
 def _result_name(key: str) -> str:

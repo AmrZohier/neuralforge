@@ -143,11 +143,21 @@ def simple_table(*headers: str) -> QTableWidget:
 
 
 def fill(table: QTableWidget, rows: list[tuple[str, ...]]) -> None:
+    """Only changes the cells that are different, so the table keeps its place and selection while a run updates it."""
+    changed = table.rowCount() != len(rows)
     table.setRowCount(len(rows))
     for r, row in enumerate(rows):
         for c, text in enumerate(row):
-            table.setItem(r, c, QTableWidgetItem(text))
-    table.resizeRowsToContents()
+            item = table.item(r, c)
+            if not item:
+                table.setItem(r, c, QTableWidgetItem(text))
+            elif item.text() != text:
+                item.setText(text)
+            else:
+                continue
+            changed = True
+    if changed:
+        table.resizeRowsToContents()
 
 
 class Fold(QWidget):

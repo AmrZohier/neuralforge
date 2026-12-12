@@ -40,5 +40,11 @@ def read_json(path: Path, default=None):
 
 
 def sha256(path: Path) -> str:
+    """The fingerprint of a file, or of everything in a folder."""
+    if path.is_dir():
+        whole = hashlib.sha256()
+        for file in sorted(p for p in path.rglob("*") if p.is_file()):
+            whole.update(f"{file.relative_to(path).as_posix()}:{sha256(file)}\n".encode())
+        return whole.hexdigest()
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()

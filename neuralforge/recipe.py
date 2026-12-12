@@ -24,17 +24,18 @@ if TYPE_CHECKING:
 
 def setting(default, help: str, *, label: str = "", group: str = "Model", choices: tuple = (),
             low: float | None = None, high: float | None = None, kind: str = "", without: Any = None,
-            only_if: tuple[str, Any] | None = None, main: bool = False) -> Any:
+            only_if: tuple[str, Any] | None = None, only_then: bool = False, main: bool = False, names: dict[str, str] | None = None) -> Any:
     """One field of a recipe's Settings. The app builds its form, checks and explanations from this.
 
-    `kind` picks a special editor: "dataset" (a registered dataset), "column" or "columns"
-    (from the chosen dataset). `without` is the value that switches this part of the method off; papers
+    `kind` picks a special editor: "dataset" (a registered table), "images" (a registered folder of images), "column" or
+    "columns" (from the chosen dataset), "model" (a file in models or my_models). `without` is the value that switches this part of the method off; papers
     then suggest testing the method without it. `only_if` is a (setting, value) pair: unless that setting
-    has that value, this one does nothing and the form hides it. `main` settings are always in view; the form
+    has that value, this one does nothing and the form hides it; with `only_then` it isn't even stored, so adding a model
+    to the app doesn't change the settings of any other. `names` says what to call each choice. `main` settings are always in view; the form
     folds the others away.
     """
     meta = {"help": help, "label": label, "group": group, "choices": choices, "low": low, "high": high, "kind": kind,
-            "without": without, "only_if": only_if, "main": main}
+            "without": without, "only_if": only_if, "only_then": only_then, "main": main, "names": names or {}}
     if isinstance(default, list):
         return field(default_factory=lambda: list(default), metadata=meta)
     return field(default=default, metadata=meta)
@@ -93,7 +94,8 @@ class Settings:
         return out
 
     def to_dict(self) -> dict:
-        return dataclasses.asdict(self)
+        values = dataclasses.asdict(self)
+        return {f.name: values[f.name] for f in dataclasses.fields(self) if not f.metadata["only_then"] or applies(f, values)}
 
 
 def applies(f: dataclasses.Field, settings: dict) -> bool:
@@ -102,8 +104,25 @@ def applies(f: dataclasses.Field, settings: dict) -> bool:
     return condition is None or settings.get(condition[0]) == condition[1]
 
 
+def shown(f: dataclasses.Field | None, value) -> str:
+    """A setting's value in words."""
+    if value is None:
+        return "not used"
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    if isinstance(value, list):
+        return ", ".join(value) or "none"
+    return str(f.metadata["names"].get(value, value) if f else value) or "none"
+
+
 def label_of(f: dataclasses.Field) -> str:
     return f.metadata.get("label") or f.name.replace("_", " ").capitalize()
+
+
+def phrase(f: dataclasses.Field) -> str:
+    """The label for the middle of a sentence. Names such as LSTM keep their capitals."""
+    label = label_of(f)
+    return label if label[:2].isupper() else label[0].lower() + label[1:]
 
 
 def _checked(f: dataclasses.Field, default, value):
@@ -126,7 +145,7 @@ def _checked(f: dataclasses.Field, default, value):
         return kind(number)
     if isinstance(default, list):
         return [str(v) for v in value]
-    if meta.get("choices") and value not in meta["choices"]:
+    if meta.get("choices") and value not in meta["choices"] and meta["kind"] != "model":  # a run may outlive the model's file
         raise ValueError(f"{label} must be one of: {', '.join(meta['choices'])}")
     return str(value)
 

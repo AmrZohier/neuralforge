@@ -1,7 +1,6 @@
 """Turns a table file into tensors, without letting validation or test rows influence training."""
 from __future__ import annotations
 
-from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -10,23 +9,6 @@ import pandas as pd
 import torch
 
 MAX_CATEGORIES = 500
-
-
-class Batches:
-    """Batches of tensors that already sit on the device. One pass is one epoch, in a new order each time."""
-
-    def __init__(self, tensors: tuple[torch.Tensor, ...], batch_size: int, shuffle: bool = True):
-        self.tensors, self.batch_size, self.shuffle = tensors, batch_size, shuffle
-        self.rows = len(tensors[0])
-
-    def __len__(self) -> int:
-        return -(-self.rows // self.batch_size)
-
-    def __iter__(self) -> Iterator[tuple[torch.Tensor, ...]]:
-        device = self.tensors[0].device
-        order = torch.randperm(self.rows, device=device) if self.shuffle else torch.arange(self.rows, device=device)
-        for rows in order.split(self.batch_size):
-            yield tuple(t[rows] for t in self.tensors)
 
 
 @dataclass
@@ -113,25 +95,33 @@ def prepare_table(path: Path, target: str, *, ignore: list[str] = (), task: str 
         values = _numbers(train[target])
         target_mean, target_scale = float(values.mean()), float(values.std(ddof=0)) or 1.0
 
+    preprocessing = {"target": target, "task": task, "classes": classes, "numeric": numeric, "missing_flags": gaps,
+                     "median": median.to_dict(), "mean": mean.to_dict(), "scale": scale.to_dict(),
+                     "categories": categories, "target_mean": target_mean, "target_scale": target_scale,
+                     "rows": {"train": len(train), "validation": len(val), "test": len(test)}}
+
     def part(rows: pd.DataFrame) -> Part:
-        raw = rows[numeric].apply(_numbers)
-        dense = ((raw.fillna(median) - mean) / scale).to_numpy(np.float32).reshape(len(rows), -1)
-        flags = raw[gaps].isna().to_numpy(np.float32).reshape(len(rows), -1)
-        codes = np.zeros((len(rows), len(categorical)), np.int64)
-        for i, c in enumerate(categorical):
-            codes[:, i] = pd.Index(categories[c]).get_indexer(rows[c].astype(str)) + 1
         if classes:
             y = torch.tensor(pd.Index(classes).get_indexer(rows[target].astype(str)).astype(np.int64))
         else:
             y = torch.tensor(((_numbers(rows[target]) - target_mean) / target_scale).to_numpy(np.float32))
-        return Part(torch.tensor(np.concatenate([dense, flags], axis=1)), torch.tensor(codes), y)
+        return Part(*encode(rows, preprocessing), y)
 
     return Table(part(train), part(val), part(test), category_sizes=[len(categories[c]) + 1 for c in categorical], classes=classes,
-                 target_scale=target_scale, number_names=numeric + gaps, category_names=categorical, notes=notes,
-                 preprocessing={"target": target, "task": task, "classes": classes, "numeric": numeric, "missing_flags": gaps,
-                                "median": median.to_dict(), "mean": mean.to_dict(), "scale": scale.to_dict(),
-                                "categories": categories, "target_mean": target_mean, "target_scale": target_scale,
-                                "rows": {"train": len(train), "validation": len(val), "test": len(test)}})
+                 target_scale=target_scale, number_names=numeric + gaps, category_names=categorical, preprocessing=preprocessing,
+                 notes=notes)
+
+
+def encode(rows: pd.DataFrame, preprocessing: dict) -> tuple[torch.Tensor, torch.Tensor]:
+    """Rows as numbers around zero, and as a code for each category. Works on new rows too, with what was learned in training."""
+    p = preprocessing
+    raw = rows[p["numeric"]].apply(_numbers)
+    dense = ((raw.fillna(pd.Series(p["median"], dtype="float64")) - pd.Series(p["mean"])) / pd.Series(p["scale"]))[p["numeric"]]
+    numbers = np.concatenate([dense.to_numpy(np.float32).reshape(len(rows), -1), raw[p["missing_flags"]].isna().to_numpy(np.float32).reshape(len(rows), -1)], axis=1)
+    codes = np.zeros((len(rows), len(p["categories"])), np.int64)
+    for i, (column, known) in enumerate(p["categories"].items()):
+        codes[:, i] = pd.Index(known).get_indexer(rows[column].astype(str)) + 1
+    return torch.tensor(numbers), torch.tensor(codes)
 
 
 def _guess_task(target: pd.Series) -> str:

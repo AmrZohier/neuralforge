@@ -88,7 +88,7 @@ def motion_allowed() -> bool:
 # Codepoints in Segoe Fluent Icons (Windows 11), which are the same in Segoe MDL2 Assets (Windows 10).
 GLYPHS = {"home": 0xE80F, "runs": 0xE9D9, "coach": 0xE82F, "surprise": 0xE735, "back": 0xE72B, "right": 0xE76C, "down": 0xE70D, "add": 0xE710,
           "compare": 0xE9D2, "paper": 0xE8A5, "pause": 0xE769,
-          "todo": 0xEA3A, "doing": 0xE9D9, "done": 0xE930, "data": 0xE9F9,
+          "models": 0xE950, "up": 0xE70E, "todo": 0xEA3A, "doing": 0xE9D9, "done": 0xE930, "data": 0xE9F9,
           "stop": 0xE71A, "play": 0xE768, "copy": 0xE8C8, "folder": 0xE8B7, "delete": 0xE74D, "more": 0xE712,
           "good": 0xE930, "tip": 0xEA80, "warning": 0xE7BA, "problem": 0xEA39, "queued": 0xE823,
           "running": 0xE9D9, "starting": 0xE9D9, "stopped": 0xE769, "finished": 0xE930, "failed": 0xEA39}

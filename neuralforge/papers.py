@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .compare import ENOUGH_SEEDS, Method, judge, lower_is_better, main_metric, method_key, planned, same_test, usual_seconds
 from .files import read_json, write_json
-from .recipe import Recipe, applies, complete, label_of
+from .recipe import Recipe, applies, complete, label_of, phrase, shown
 from .workspace import ACTIVE, RunRecord, Workspace
 
 A_BREAK = 600  # seconds away before "where was I" is worth answering
@@ -216,10 +216,17 @@ def _in_short(m: Method, recipe: str, task: dict, recipes: dict[str, type[Recipe
     """What sets a model apart from the recipe's usual settings."""
     if m.recipe != recipe:
         return recipes[m.recipe].title if m.recipe in recipes else m.recipe
-    usual, fields = complete(recipes[recipe], task), recipes[recipe].Settings.__dataclass_fields__
-    changed = [f"{label_of(fields[k]).lower()} {'on' if v is True else 'off' if v is False else v}" for k, v in m.settings.items()
+    fields, model = recipes[recipe].Settings.__dataclass_fields__, m.settings.get("model")
+    usual, which = complete(recipes[recipe], task | ({"model": model} if model else {})), f"{shown(fields['model'], model)}. " if model else ""
+    changed = [f"{phrase(fields[k])} {shown(fields[k], v)}" for k, v in m.settings.items()
                if k in fields and fields[k].metadata["group"] != "Data" and v != usual.get(k) and applies(fields[k], m.settings)]
-    return f"Usual settings, but {', '.join(changed)}." if changed else "The usual settings."
+    return which + (f"Usual settings, but {', '.join(changed)}." if changed else "The usual settings.")
+
+
+def models_in_use(workspace: Workspace) -> set[str]:
+    """The files of models that a training or a paper refers to. Changing one would leave results without their code."""
+    used = [r.info["settings"] for r in workspace.runs()] + [p["settings"] for paper in papers(workspace) for p in paper.get("plans").values()]
+    return {s["model"] for s in used if "model" in s}
 
 
 def papers(workspace: Workspace) -> list[Paper]:

@@ -1,10 +1,12 @@
 """Draws the pictures described in pictures.py, and moves smoothly from one to the next."""
 from __future__ import annotations
 
+import base64
 from collections.abc import Callable
+from functools import lru_cache
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QRectF, Qt, QVariantAnimation
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QVBoxLayout, QWidget
 
 from .theme import motion_allowed, series_colour, theme
@@ -12,6 +14,7 @@ from .widgets import label
 
 ROW = 26
 MOVE_MS = 450
+THUMB, CAPTION = 96, 50  # of a gallery, in pixels
 Spots = list[tuple[QRectF, str]]  # areas with something to say when the mouse is over them
 
 
@@ -34,7 +37,7 @@ class PictureView(QWidget):
 
     @property
     def wide(self) -> bool:
-        return self.kind == "boards"
+        return self.kind in ("boards", "gallery")
 
     def show_picture(self, picture: dict, smooth: bool) -> None:
         self._title.setText(picture["title"])
@@ -308,8 +311,36 @@ def _board(painter: QPainter, area: QRectF, b: dict) -> None:
     painter.drawEllipse(cell(b["player"]).center(), size * .26, size * .26)
 
 
-PAINTERS = {"map": _map, "bars": _bars, "matrix": _matrix, "curve": _curve, "diagonal": _diagonal, "boards": _boards}
+def _gallery(painter: QPainter, area: QRectF, p: dict) -> Spots:
+    t, spots = theme(), []
+    across = _per_row(p, area.width())
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)  # small images look sharper in whole pixels
+    for i, image in enumerate(p["images"]):
+        left, top = area.left() + i % across * (THUMB + 14), area.top() + i // across * (THUMB + CAPTION)
+        spot = QRectF(left, top, THUMB, THUMB)
+        painter.drawPixmap(spot.toRect(), _pixmap(image["png"]))
+        words = QRectF(left, spot.bottom() + 2, THUMB + 10, 20)
+        _text(painter, words, f"{'✓' if image['right'] else '✗'} {image['answer']}", t.ink if image["right"] else t.problem)
+        if not image["right"]:
+            _text(painter, words.translated(0, 18), f"is {image['real']}", t.muted)
+        spots.append((spot, f"The model says {image['answer']}. It is {image['real']}."))
+    return spots
+
+
+@lru_cache(maxsize=512)
+def _pixmap(png: str) -> QPixmap:
+    found = QPixmap()
+    found.loadFromData(base64.b64decode(png), "PNG")
+    return found
+
+
+def _per_row(p: dict, width: float) -> int:
+    return max(1, int((width + 14) // (THUMB + 14)))
+
+
+PAINTERS = {"gallery": _gallery, "map": _map, "bars": _bars, "matrix": _matrix, "curve": _curve, "diagonal": _diagonal, "boards": _boards}
 HEIGHTS = {
+    "gallery": lambda p, width: -(-len(p["images"]) // _per_row(p, width)) * (THUMB + CAPTION),
     "map": lambda p, width: min(400, max(260, width * 0.72)),
     "bars": lambda p, width: ROW * len(p["names"]),
     "matrix": lambda p, width: 24 + min(44, max(18, 320 / len(p["rows"]))) * len(p["rows"]) if p["columns"] else 22 * len(p["rows"]),

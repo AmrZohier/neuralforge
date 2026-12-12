@@ -30,7 +30,7 @@ class _IgnoreWheel(QObject):
 
 class SettingsForm(QWidget):
     edited = Signal()
-    add_data = Signal()
+    add_data = Signal(str)  # "dataset" or "images"
     problem = Signal(str)  # "" when it is solved
 
     def __init__(self, workspace: Workspace):
@@ -52,12 +52,13 @@ class SettingsForm(QWidget):
         self.blockSignals(True)
         empty(self._layout)
         self._recipe, self.editors, self._rows = recipe, {}, {}
-        fields, defaults = dataclasses.fields(recipe.Settings), recipe.Settings()
-        shown = [f for f in fields if (only is None or f.metadata["group"] in only) and f.metadata["group"] not in without]
-        self._kept = {f.name: settings[f.name] for f in fields if f not in shown and f.name in settings}
+        fields, known = dataclasses.fields(recipe.Settings), recipe.Settings().to_dict() | settings
+        shown = [f for f in fields if (only is None or f.metadata["group"] in only) and f.metadata["group"] not in without
+                 and f.metadata["kind"] != "model" and (not f.metadata["only_then"] or applies(f, known))]
+        self._kept = {f.name: known[f.name] for f in fields if f not in shown and (f.name in settings or f.metadata["kind"] == "model")}
         groups = dict.fromkeys(f.metadata["group"] for f in shown)
         for group in sorted(groups, key=lambda g: GROUPS.index(g) if g in GROUPS else len(GROUPS)):
-            self._add_group(group, [f for f in shown if f.metadata["group"] == group], {f.name: settings.get(f.name, getattr(defaults, f.name)) for f in shown},
+            self._add_group(group, [f for f in shown if f.metadata["group"] == group], {f.name: known.get(f.name, f.default) for f in shown},
                             changes)
         self._connect_columns(settings)
         self._hide_unused(shown)
@@ -115,17 +116,17 @@ class SettingsForm(QWidget):
 
     def _editor(self, f: dataclasses.Field, value) -> QWidget:
         kind, choices = f.metadata["kind"], f.metadata["choices"]
-        if kind == "dataset" and not self._workspace.datasets:
-            editor = QPushButton("Add a data file…")
-            editor.clicked.connect(self.add_data)
-        elif kind == "dataset":
+        if kind in ("dataset", "images") and not self._workspace.datasets_of(kind):
+            editor = QPushButton("Add a folder of images…" if kind == "images" else "Add a data file…")
+            editor.clicked.connect(lambda: self.add_data.emit(kind))
+        elif kind in ("dataset", "images"):
             editor = QComboBox()
-            if f.default == "" and f.name != "dataset":
+            if f.name != "dataset":
                 editor.addItem(NONE, "")
-            for name in self._workspace.datasets:
+            for name in self._workspace.datasets_of(kind):
                 editor.addItem(name, name)
             editor.setCurrentIndex(max(editor.findData(value), 0))
-        elif kind == "column":
+        elif kind in ("column", "column or none"):
             editor = QComboBox()
         elif kind == "columns":
             editor = QListWidget()
@@ -135,7 +136,7 @@ class SettingsForm(QWidget):
         elif choices:
             editor = QComboBox()
             for choice in choices:
-                editor.addItem(choice, choice)
+                editor.addItem(f.metadata["names"].get(choice, choice), choice)
             editor.setCurrentIndex(editor.findData(value))
         elif isinstance(value, bool):
             editor = QCheckBox("On")
@@ -171,10 +172,10 @@ class SettingsForm(QWidget):
 
     def _connect_columns(self, settings: dict) -> None:
         source = self.editors.get("dataset")
-        if not isinstance(source, QComboBox):
+        if not isinstance(source, QComboBox) or self._recipe.Settings.__dataclass_fields__["dataset"].metadata["kind"] != "dataset":
             return
         fields = self._recipe.Settings.__dataclass_fields__
-        of_kind = {k: [self.editors[n] for n, f in fields.items() if f.metadata["kind"] == k and n in self.editors] for k in ("column", "columns")}
+        of_kind = {k: [self.editors[n] for n, f in fields.items() if f.metadata["kind"] == k and n in self.editors] for k in ("column", "column or none", "columns")}
         wanted = {self.editors[n]: settings.get(n) for n, f in fields.items() if f.metadata["kind"] in of_kind and n in self.editors}
 
         def load() -> None:
@@ -190,6 +191,12 @@ class SettingsForm(QWidget):
                 # The target is most often the last column.
                 chosen = editor.findData(wanted[editor])
                 editor.setCurrentIndex(chosen if chosen >= 0 else len(columns) - 1)
+            for editor in of_kind["column or none"]:
+                editor.clear()
+                editor.addItem(NONE, "")
+                for c in columns:
+                    editor.addItem(c, c)
+                editor.setCurrentIndex(max(editor.findData(wanted[editor]), 0))
             for editor in of_kind["columns"]:
                 editor.clear()
                 for c in columns:

@@ -16,9 +16,35 @@ training loop, GPU, checkpoints, resume, early stopping, seeds, charts and hints
 
    Without one, run `.\setup.ps1`.
 2. Double-click `NeuralForge.cmd`.
-3. Add a data file (CSV, TSV or Parquet), choose the column to predict, and press **Start training**.
+3. Add your data, choose a model, and press **Start training**. Data is a CSV, TSV or Parquet file, or a folder of images with one
+   folder inside it per class.
 
-To try it without data of your own, pick the **Puzzles (NCM)** recipe, which makes its own Sudokus, mazes and Sokoban levels.
+To try it without data of your own, make an example on the **Data** page, or pick the **Puzzles (NCM)** recipe, which makes its own
+Sudokus, mazes and Sokoban levels.
+
+## Models
+
+| Data | Models that come with the app |
+|---|---|
+| Tables | MLP, residual MLP |
+| Images | CNN, ResNet, vision transformer, MLP |
+| Time series | LSTM, GRU, temporal CNN, transformer, MLP |
+| Puzzles | Next-Concept Modeling, token by token |
+
+Add any other model on the **Models** page, in one of three ways:
+
+- **Stack layers.** Pick layers from a list, and the app writes the PyTorch code while you do. It says so when two layers don't fit.
+- **Describe it.** A small AI on your own computer suggests the layers. You can also copy a request for a bigger AI, and paste its answer.
+- **Paste code.** Any PyTorch `nn.Module` works. Arguments with a default become settings.
+
+Every model is tried on made-up data before it is saved, and mistakes are shown with their line number. Your models are plain files in
+`my_models/`. Only add code you trust: it runs on your computer.
+
+## The code behind a model
+
+The **Code** tab of a training shows everything needed to train that model again, as a project with its own README, model, data,
+training loop, tests, settings and results. **Save as a project** writes it to a folder, and it runs without NeuralForge. **Export the
+code** in a paper does the same for all the models the paper compares. The same seed gives the same scores as in the app.
 
 ## What it does
 
@@ -61,7 +87,13 @@ before it.
 | `neuralforge/recipe.py` | What a recipe is: `Recipe`, `Stage`, `Settings`, `setting()` |
 | `neuralforge/trainer.py` | The only training loop |
 | `neuralforge/data.py` | Tables to tensors, without leaks between the splits |
-| `neuralforge/recipes/` | Recipes that come with the app: tables, and puzzles |
+| `neuralforge/image_data.py`, `series_data.py` | The same for folders of images, and for tables in order of time |
+| `neuralforge/recipes/` | Recipes that come with the app: tables, images, time series and puzzles |
+| `neuralforge/supervised.py` | What the first three have in common |
+| `neuralforge/models/` | The neural networks, one file each |
+| `neuralforge/architectures.py`, `try_model.py` | Finds and saves models, and tries one before it is trusted |
+| `neuralforge/layers.py`, `designer.py` | Writes a model's code from a list of layers, and asks an AI for that list |
+| `neuralforge/project.py`, `project_files/` | Saves a model's code as a project of its own |
 | `neuralforge/ncm/`, `puzzles/` | Next-Concept Modeling, the token-by-token baseline, and the puzzles they solve |
 | `neuralforge/watch.py`, `pictures.py` | Pictures of a model while it trains, saved as plain data |
 | `neuralforge/compare.py` | Seeds, averages, and whether a gap is more than luck |
@@ -82,11 +114,11 @@ A run's folder holds `run.json` (what was asked), `status.json`, `metrics.jsonl`
 .venv\Scripts\python.exe -m pytest
 ```
 
-They train real models in real processes and click through the app, so they take about two minutes.
+They train real models in real processes and click through the app, so they take about six minutes.
 
 ## Not there yet
 
-Hyperparameter search, and recipes for images and language models.
+Hyperparameter search, language models, and starting from a model that was already trained.
 
 ## Built with
 

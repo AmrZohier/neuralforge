@@ -3,12 +3,13 @@ from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QMenu, QProgressBar, QSizePolicy, QSpinBox, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QMenu, QSizePolicy, QSpinBox, QToolButton, QVBoxLayout, QWidget
 
 from ..compare import Method, main_metric
 from ..hints import metric_name
 from ..papers import Paper, Step, Training, next_step, options, steps, trainings
 from ..recipe import Recipe
+from .progress import SmoothBar
 from .theme import GLYPHS, glyph_font, icon, theme
 from .widgets import Fold, button, colour, duration, empty, label, line, panel, scrolling
 
@@ -192,8 +193,7 @@ class PlanTab(QWidget):
         head = QHBoxLayout()
         head.addWidget(self._trainings_title, 1)
         head.addWidget(self._train_all)
-        self._bar = QProgressBar()
-        self._bar.setTextVisible(False)
+        self._bar = SmoothBar()
         self._left = label(muted=True, wrap=True)
         self._models = QVBoxLayout()
         self._models.setSpacing(0)
@@ -290,8 +290,7 @@ class PlanTab(QWidget):
         self._plans = [t.missing for t in found if t.missing]
         self._trainings_title.setText(f"{done} of {wanted} trainings done" if done < wanted else f"All {wanted} trainings are done")
         self._train_all.setText(f"Train all {missing}" if missing > 1 else "Train it")
-        self._bar.setRange(0, 100 * max(wanted, 1))
-        self._bar.setValue(round(100 * (done + sum(t.share for t in found if t.running))))
+        self._bar.show_progress((done + sum(t.share for t in found if t.running)) / max(wanted, 1))
         self._left.setText(_time_left(found, wanted - done))
         self._left.setVisible(bool(self._left.text()))
         self._seeds.blockSignals(True)

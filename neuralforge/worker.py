@@ -59,4 +59,7 @@ def _readable(e: Exception) -> str:
 
 
 if __name__ == "__main__":
-    sys.exit(main(Path(sys.argv[1])))
+    code = main(Path(sys.argv[1]))
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)  # on Windows, PyTorch crashes while closing if it trained an LSTM with dropout on the GPU

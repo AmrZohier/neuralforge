@@ -7,9 +7,14 @@ Every picture has a kind, a title, `about` (how to read it) and `says` (what it 
 """
 from __future__ import annotations
 
+import base64
+import io
+
 import torch
+from PIL import Image
 
 MAX_POINTS = 500
+THUMBNAIL = 48
 
 
 def bars(title: str, names: list[str], values, *, about: str = "", says: str = "") -> dict:
@@ -24,6 +29,12 @@ def matrix(title: str, values, rows: list[str], columns: list[str] | None = None
 def boards(title: str, items: list[tuple[str, dict]], *, about: str = "", says: str = "") -> dict:
     """Puzzle boards side by side. Each item is a caption and what Env.render() returned."""
     return {"kind": "boards", "title": title, "about": about, "says": says, "boards": [{"label": label, **board} for label, board in items]}
+
+
+def gallery(title: str, pixels: torch.Tensor, answers: list[str], real: list[str], right: list[bool], *, about: str = "", says: str = "") -> dict:
+    """Small copies of images, each with what the model says about it. `pixels` is (images, channels, height, width), from 0 to 255."""
+    return {"kind": "gallery", "title": title, "about": about, "says": says,
+            "images": [{"png": _thumbnail(x), "answer": a, "real": r, "right": ok} for x, a, r, ok in zip(pixels, answers, real, right)]}
 
 
 def curve(title: str, x, real, predicted, *, about: str = "", says: str = "") -> dict:
@@ -81,6 +92,15 @@ class Map:
                 "about": "Each dot is one example the model never learns from, coloured by its real class. Dots that are close look alike "
                          "to the model. Learning is the colours pulling apart.",
                 "says": f"{together:.0%} of examples sit next to one of their own class."}
+
+
+def _thumbnail(pixels: torch.Tensor) -> str:
+    grid = pixels.permute(1, 2, 0).byte().cpu().numpy()
+    image = Image.fromarray(grid[:, :, 0] if grid.shape[2] == 1 else grid)
+    image.thumbnail((THUMBNAIL, THUMBNAIL))
+    kept = io.BytesIO()
+    image.save(kept, "PNG")
+    return base64.b64encode(kept.getvalue()).decode()
 
 
 def _plain(values) -> list:

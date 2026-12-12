@@ -34,6 +34,7 @@ METRIC_HELP = {
     "balanced_accuracy": "Balanced accuracy is the accuracy on each class, averaged, so rare classes count as much as common ones.",
     "rmse": "RMSE is the typical size of an error, in the same units as the thing being predicted. Lower is better.",
     "r2": "R² is the share of the variation the model explains. 1 is perfect; 0 is no better than always guessing the average.",
+    "rmse_of_last_value": "The error of simply repeating the latest known value. A forecast is only worth something if its RMSE is lower than this.",
     "learning_rate": "The learning rate is how big each correction is. Training usually starts with big steps and ends with "
                      "small ones, like walking quickly towards a house and then slowing down to find the door.",
     "gradient_norm": "The gradient norm is how hard the data is pushing the model to change. Steady or falling is healthy. "
@@ -53,7 +54,7 @@ METRIC_HELP = {
 PERCENTAGES = ("accuracy", "recall", "solved", "satisfied", "rebuilt", "used", "limit", "right")
 
 
-NAMES = {"rmse": "RMSE", "r2": "R²", "f1": "F1", "solved": "Puzzles solved", "satisfied": "Rules followed", "rebuilt": "Solutions rebuilt",
+NAMES = {"rmse": "RMSE", "r2": "R²", "rmse_of_last_value": "RMSE of repeating the last value", "f1": "F1", "solved": "Puzzles solved", "satisfied": "Rules followed", "rebuilt": "Solutions rebuilt",
          "rounds_per_puzzle": "Rounds per puzzle", "milliseconds_per_puzzle": "Time per puzzle (ms)", "training_teraflops": "Training cost (TFLOP)"}
 
 
@@ -120,6 +121,7 @@ def advise(history: History, settings: dict, state: str, repeats: int = 1, recip
     """Everything worth saying about a run, most urgent first. `repeats` is how many seeds these settings are run with."""
     if not history.stages:
         return []
+    settings = recipe.Settings().to_dict() | settings  # a run made before a setting existed used its default
     stage = history.stages[-1]
     found: list[Hint] = []
     for rule in RULES:
@@ -130,6 +132,11 @@ def advise(history: History, settings: dict, state: str, repeats: int = 1, recip
     if state == "finished" and history.final and repeats == 1:
         found.append(_one_seed(settings))
     return sorted(found, key=lambda h: ORDER[h.level])
+
+
+def _dropout(settings: dict) -> str | None:
+    """What the model's dropout setting is called. Every model's settings start with the model's own name."""
+    return next((k for k in settings if k in ("dropout", f"{settings.get('model')}_dropout")), None)
 
 
 def _much_lower(settings: dict) -> float:
@@ -192,9 +199,10 @@ def _overfitting(stage: StageHistory, settings: dict, history: History, state: s
     if since >= 3 and val[-1] > val[best] * 1.03 and train[-1] < train[best] * 0.98:
         changes: dict = {"weight_decay": max(settings["weight_decay"] * 5, 0.05)}
         todo = f"Try more weight decay ({changes['weight_decay']:g})"
-        if "dropout" in settings and settings["dropout"] < 0.5:
-            changes["dropout"] = min(round(settings["dropout"] + 0.2, 2), 0.5)
-            todo += f" and more dropout ({changes['dropout']:g})"
+        dropout = _dropout(settings)
+        if dropout and settings[dropout] < 0.5:
+            changes[dropout] = min(round(settings[dropout] + 0.2, 2), 0.5)
+            todo += f" and more dropout ({changes[dropout]:g})"
         yield Hint("warning", "It has started memorising",
                    f"Since epoch {best + 1}, training loss fell from {train[best]:.3g} to {train[-1]:.3g} while validation loss rose "
                    f"from {val[best]:.3g} to {val[-1]:.3g}.",
@@ -263,7 +271,7 @@ def _train_above_val(stage: StageHistory, settings: dict, history: History, stat
         return
     train, val = _losses(stage)
     if 2 <= len(val) <= 6 and len(train) == len(val) and all(t > v for t, v in zip(train[-2:], val[-2:])):
-        reason = ("Dropout switches parts of the model off during training but not during validation, and t" if settings.get("dropout")
+        reason = ("Dropout switches parts of the model off during training but not during validation, and t" if settings.get(_dropout(settings))
                   else "T")
         yield Hint("good", "Validation loss is below training loss, and that's normal",
                    f"Training loss is {train[-1]:.3g}, validation loss {val[-1]:.3g}.",

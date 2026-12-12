@@ -11,7 +11,7 @@ from . import tables
 from .compare import THE_TEST, Method, cautions, main_metric, shared_metrics, verdicts
 from .hints import metric_name
 from .papers import PLACEHOLDER, SECTIONS, Paper, version_of
-from .recipe import Recipe, applies, label_of
+from .recipe import Recipe, applies, phrase, shown
 
 NUMBER = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?(?:e[+-]?\d+)?", re.I)
 REFERENCES = {("Table", "1"): "tab:results", ("Table", "2"): "tab:settings", ("Figure", "1"): "fig:scores", ("Figure", "2"): "fig:learning_curves"}
@@ -47,7 +47,7 @@ def first_draft(section: str, chosen: list[Method], recipes: Recipes) -> str:
 def _experiments(done: list[Method], recipes: Recipes) -> str:
     shared = {k: v for k, v in done[0].settings.items() if all(m.settings.get(k) == v for m in done)}
     fields = recipes[done[0].recipe].Settings.__dataclass_fields__ if done[0].recipe in recipes else {}
-    test = [f"{label_of(fields[k]).lower()} {shared[k]}" for k in THE_TEST if k in shared and k in fields and shared[k] not in ("", "auto")]
+    test = [f"{phrase(fields[k])} {shown(fields[k], shared[k])}" for k in THE_TEST if k in shared and k in fields and shared[k] not in ("", "auto")]
     data = f"All models use the same data and test examples ({', '.join(test)}). " if test else ""
     models = f"We compare {_listed([m.name for m in done])}." + "".join(f" {m.name} has {m.parameters:,} parameters." for m in done if m.parameters)
     if len(done) > 1:
@@ -202,7 +202,7 @@ def _metrics(done: list[Method]) -> list[str]:
 
 def _describe(m: Method, recipes: Recipes) -> str:
     fields = recipes[m.recipe].Settings.__dataclass_fields__ if m.recipe in recipes else {}
-    return ", ".join(f"{label_of(fields[k]).lower()} {'on' if v is True else 'off' if v is False else v}" for k, v in m.settings.items()
+    return ", ".join(f"{phrase(fields[k])} {shown(fields[k], v)}" for k, v in m.settings.items()
                      if k in fields and applies(fields[k], m.settings) and v not in ("", []))
 
 

@@ -6,10 +6,11 @@ import time
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QEvent, QObject, QSettings, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QPushButton
+from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QPushButton, QWidget
 
+from neuralforge import architectures, samples
 from neuralforge.app import papers_page
 from neuralforge.app.window import MainWindow
 from neuralforge.files import read_json
@@ -232,3 +233,86 @@ def test_the_result_of_a_training_waits_on_every_page_until_it_is_seen(app, open
     assert window._now.isVisible() and "puzzle is finished" in window._now._name.text()
     click(window, "See why")
     assert window.pages.currentWidget() is window.run_page and not window._now.isVisible()
+
+
+def test_a_model_is_added_from_the_new_training_page(app, open_window, workspace, tmp_path, monkeypatch):
+    monkeypatch.setattr(architectures, "OWN", tmp_path / "my_models")
+    workspace.add_dataset(samples.make_demand(tmp_path / "Demand.csv", days=10))
+    window = open_window()
+    window.show_new_run(recipe="series", settings={"dataset": "Demand", "target": "demand"})
+    page, editor = window.new_page, window.editor
+    page._model.setCurrentIndex(page._model.count() - 1)  # Add a model…
+    page._model.activated.emit(page._model.currentIndex())
+    assert window.pages.currentWidget() is editor
+    editor._name.setText("Conv then LSTM")
+    while editor._layers:
+        editor.remove_layer(0)
+    for layer in ("conv", "lstm"):
+        editor.add_layer(layer)
+    click(editor, "Save the model")
+    wait(app, lambda: window.pages.currentWidget() is page)
+    assert page.values()["model"] == "conv_then_lstm" and page.values()["target"] == "demand"
+
+    window.show_models("conv_then_lstm")
+    assert window.models_page._change.text() == "Change"
+    run = workspace.create_run("series", {"model": "conv_then_lstm"})
+    window.show_models("conv_then_lstm")
+    assert window.models_page._change.text() == "Copy and change"  # its results must keep the code they came from
+    shutil.rmtree(run.folder)
+
+
+def test_code_is_only_run_when_asked_and_mistakes_stay_out(app, open_window, tmp_path, monkeypatch):
+    monkeypatch.setattr(architectures, "OWN", tmp_path / "my_models")
+    window = open_window()
+    window._edit_model("table")
+    editor, mark = window.editor, tmp_path / "ran"
+    editor._name.setText("Pasted")
+    editor._code.setPlainText(f"from pathlib import Path\nfrom torch import nn\nPath({str(mark)!r}).touch()\n\nclass Net(nn.Module):\n    def forward(self, x):\n        return x\n")
+    assert editor._by_hand and not editor._pause.isActive() and not mark.exists()
+    click(editor, "Save the model")
+    wait(app, lambda: editor._trial)
+    assert mark.exists() and editor._trial.problem and not (tmp_path / "my_models").exists()
+
+
+def test_the_code_tab_shows_the_project(app, open_window, workspace, shapes_csv):
+    workspace.add_dataset(shapes_csv)
+    workspace.create_run("table", {"dataset": "shapes", "target": "shape", "model": "residual_mlp"}, "mine")
+    window = open_window()
+    window._timer.stop()
+    window.show_run(workspace.runs()[0])
+    page = window.run_page
+    page._tabs.setCurrentWidget(page._code)
+    assert "class ResidualMLP" in page._code._code.toPlainText()
+    page._code._select("README.md")
+    assert page._code._code.toPlainText().startswith("# mine")
+
+
+def test_nothing_flickers_while_training(app, open_window, workspace, shapes_csv):
+    """A tick updates what is there. It never opens a window, and doesn't build the page again."""
+    workspace.add_dataset(shapes_csv)
+    settings = load_recipes()[0]["table"].Settings(epochs=100_000, patience=0, device="cpu", dataset="shapes", target="shape")
+    run = workspace.create_run("table", settings.to_dict())
+    window = open_window()
+    window.show_run(run)
+    wait(app, lambda: window.run_page._history.stages and len(window.run_page._history.stages[0].finished) > 3)
+
+    class Spy(QObject):
+        opened, built = [], []
+
+        def eventFilter(self, thing, event):
+            if isinstance(thing, QWidget):
+                if event.type() == QEvent.Type.Show and thing.isWindow():
+                    self.opened.append(thing)
+                if event.type() == QEvent.Type.Polish:
+                    self.built.append(thing)
+            return False
+    spy = Spy()
+    app.installEventFilter(spy)
+    epochs = len(window.run_page._history.stages[0].finished)
+    for _ in range(10):
+        window.tick()
+        wait(app, lambda: True)
+        time.sleep(0.05)
+    app.removeEventFilter(spy)
+    assert len(window.run_page._history.stages[0].finished) > epochs
+    assert not spy.opened and len(spy.built) < 30

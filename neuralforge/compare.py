@@ -25,7 +25,7 @@ T95 = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.
        2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042)
 LOWER_IS_BETTER = ("loss", "rmse", "milliseconds", "rounds", "teraflops")
 # Settings that decide what the test is. Methods that differ here answered different questions.
-THE_TEST = ("dataset", "target", "task", "test_fraction", "val_fraction", "test_dataset", "split_seed", "puzzle", "difficulty", "test_puzzles")
+THE_TEST = ("dataset", "target", "task", "test_fraction", "val_fraction", "test_dataset", "split_seed", "ahead", "order_by", "puzzle", "difficulty", "test_puzzles")
 
 
 @dataclass(frozen=True)

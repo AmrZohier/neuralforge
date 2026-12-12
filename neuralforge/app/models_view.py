@@ -42,7 +42,8 @@ class OptionRow(QWidget):
 class ModelsView(QWidget):
     changed = Signal()
     finished = Signal()
-    add_data = Signal()
+    add_data = Signal(str)
+    add_model = Signal(str)  # the recipe it is for
 
     def __init__(self, workspace: Workspace, recipes: dict[str, type[Recipe]]):
         super().__init__()
@@ -76,9 +77,11 @@ class ModelsView(QWidget):
         column.addWidget(label("Models to compare", size=1, bold=True))
         column.addWidget(label("Tick at least two: yours, and what it should beat.", muted=True, wrap=True))
         column.addLayout(self._list)
-        self._own_button = button("Make one of my own", self._open_own)
+        self._own_button = button("Change the settings of one", self._open_own)
         row = QHBoxLayout()
         row.addWidget(self._own_button)
+        self._add_button = button("Add a new kind of model", lambda: self.add_model.emit(self._recipe.currentData()), kind="quiet")
+        row.addWidget(self._add_button)
         row.addStretch()
         column.addLayout(row)
 
@@ -159,6 +162,7 @@ class ModelsView(QWidget):
 
     def _show_task(self, task: dict) -> None:
         self._task_about.setText(self._current.about)
+        self._add_button.setVisible("model" in self._current.Settings.__dataclass_fields__)
         self._task.show_settings(self._current, task, only=("Data",))
 
     def _save_task(self) -> None:

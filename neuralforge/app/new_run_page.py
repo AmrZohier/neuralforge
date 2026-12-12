@@ -12,10 +12,13 @@ from .settings_form import SettingsForm
 from .theme import theme
 from .widgets import button, colour, label, panel, scrolling
 
+ADD = object()  # the last line of the list of models
+
 
 class NewRunPage(QWidget):
     created = Signal(list)  # the new runs
-    add_data = Signal()
+    add_data = Signal(str)
+    add_model = Signal(str)  # the recipe it is for
 
     def __init__(self, workspace: Workspace, recipes: dict[str, type[Recipe]]):
         super().__init__()
@@ -29,7 +32,7 @@ class NewRunPage(QWidget):
         self._recipe.currentIndexChanged.connect(lambda: self._build({}, {}))
         self._model = QComboBox()
         self._model.setAccessibleName("Model")
-        self._model.activated.connect(lambda: self._start_from_model())
+        self._model.activated.connect(self._model_chosen)
         self._about = label(muted=True, wrap=True)
         start, column = panel(spacing=10)
         choices = QHBoxLayout()
@@ -83,8 +86,7 @@ class NewRunPage(QWidget):
 
     def open(self, recipe: str = "", settings: dict | None = None, changes: dict | None = None, name: str = "", parent: str = "") -> None:
         """Show the form. `changes` replace `settings`, and the form says what they were before."""
-        if not recipe:  # the first one that can use what was given, such as a dataset
-            recipe = next((name for name, r in self._recipes.items() if set(settings or {"dataset": ""}) <= set(r.Settings.__dataclass_fields__)), "")
+        recipe = recipe or "table"
         self._recipe.blockSignals(True)
         self._recipe.setCurrentIndex(max(self._recipe.findData(recipe), 0))
         self._recipe.blockSignals(False)
@@ -92,6 +94,12 @@ class NewRunPage(QWidget):
         self._repeats.setValue(1)
         self._parent = parent
         self._build(settings or {}, changes or {})
+
+    def choose_model(self, model: str) -> None:
+        """Use another kind of model on the data chosen so far."""
+        fields = self._recipes[self._recipe.currentData()].Settings.__dataclass_fields__
+        self._parent = ""
+        self._build({k: v for k, v in self.values().items() if k in fields and fields[k].metadata["group"] == "Data"} | {"model": model}, {})
 
     def values(self) -> dict:
         return self.form.values()
@@ -106,16 +114,26 @@ class NewRunPage(QWidget):
             self._model.addItem(model.name, model)
         if self._parent:
             self._model.insertItem(0, "the settings you copied")
-        self._model.setCurrentIndex(0)
+        if "model" in recipe.Settings.__dataclass_fields__:
+            self._model.insertSeparator(self._model.count())
+            self._model.addItem("Add a model…", ADD)
+        chosen = next((i for i, m in enumerate(recipe.models) if m.settings.get("model") == settings.get("model")), 0)
+        self._model.setCurrentIndex(0 if self._parent else chosen)
         if not self._parent:
-            settings = recipe.models[0].settings | settings
+            settings = recipe.models[chosen].settings | settings
+        self._last_model = self._model.currentIndex()
         self._describe()
         changed = self.form.show_settings(recipe, settings, changes)
         # Once the new form has its layout: show the settings the hint changed, or start at the top.
         QTimer.singleShot(0, self, lambda: self._scroll.ensureWidgetVisible(changed, 0, 200) if changed else self._scroll.verticalScrollBar().setValue(0))
 
-    def _start_from_model(self) -> None:
+    def _model_chosen(self, index: int) -> None:
         """Another model on the same data."""
+        if self._model.currentData() is ADD:
+            self._model.setCurrentIndex(self._last_model)
+            self.add_model.emit(self._recipe.currentData())
+            return
+        self._last_model = index
         self._describe()
         if model := self._model.currentData():
             recipe = self._recipes[self._recipe.currentData()]
@@ -135,7 +153,7 @@ class NewRunPage(QWidget):
             self._say(str(e))
             return
         if "dataset" in settings and not settings["dataset"]:
-            self._say("Choose a dataset first")
+            self._say("Choose what to learn from first")
             return
         model = self._model.currentData()
         name = self._name.text().strip() or " ".join(filter(None, (settings.get("dataset"), settings.get("target")))) or (model.name if model else recipe.title)
