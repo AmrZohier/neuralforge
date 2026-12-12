@@ -1,36 +1,69 @@
 # NeuralForge
 
-**NeuralForge** is a local-first, dual-mode model training platform powered by PyTorch, FastAPI, Tauri, and React. 
+A Windows app for training PyTorch models on your own computer. It runs the training, shows what is happening, and explains it in
+plain words.
 
-## Features
-- **Dual-Mode UI:** Start in *Learning Ground* to learn the ropes with AI mentor guidance, then switch to *Accelerator* for full expert control.
-- **V2 Process Architecture:** Unbreakable backend. The lightweight API process manages isolated PyTorch worker processes. If a training job crashes, the API survives and provides clean crash reports and checkpoint recovery.
-- **Optuna Hyperparameter Sweeps:** Run automatic, isolated parameter searches.
-- **Crash-safe Checkpoints:** Atomic file replacement ensures you never lose a checkpoint to an interrupted save process.
-- **ONNX Export Fallback:** Automatically tries to export your model to ONNX, gracefully falling back to TorchScript if unsupported ops are found.
+You describe what is special about a project (data, model, loss) in one small file called a **recipe**. NeuralForge does the rest:
+training loop, GPU, checkpoints, resume, early stopping, seeds, charts and hints.
 
-## Development Setup
-### 1. Backend API
+## Start
+
+1. Set it up once, in PowerShell. If you already have an environment with PyTorch, reuse it and skip a 3 GB download:
+
+   ```powershell
+   .\setup.ps1 -TorchFrom E:\AI\venv
+   ```
+
+   Without one, run `.\setup.ps1`.
+2. Double-click `NeuralForge.cmd`.
+3. Add a data file (CSV, TSV or Parquet), choose the column to predict, and press **Start training**.
+
+## What it does
+
+- **Explains training while it happens.** Every setting and chart says what it means. Hints point out overfitting, exploding loss, a
+  model that isn't learning, misleading accuracy, possible data leakage and more. Each one shows the numbers it is based on, and can
+  set up a new run with the fix filled in.
+- **Keeps scores honest.** Rows are split into training, validation and test sets first, and preprocessing is learned from the
+  training rows only. The test set is scored once, at the end.
+- **Resumes exactly.** A stopped run that is resumed gives the same result as one that was never interrupted.
+- **Keeps training when the app is closed.** Each run is its own process. Queued runs start one at a time while the app is open.
+- **Records what you did.** Every run keeps its settings, seed, dataset fingerprint, PyTorch version, GPU, measurements and model.
+
+## Make your own recipe
+
+Copy [my_recipes/_template.py](my_recipes/_template.py) to `my_recipes/<name>.py`, change it, and restart the app. The form, charts,
+hints and resume work without any extra code. A recipe can have several stages that train one after another, each using the models
+before it.
+
+## How it is put together
+
+| File | Job |
+|---|---|
+| `neuralforge/recipe.py` | What a recipe is: `Recipe`, `Stage`, `Settings`, `setting()` |
+| `neuralforge/trainer.py` | The only training loop |
+| `neuralforge/data.py` | Tables to tensors, without leaks between the splits |
+| `neuralforge/recipes/` | Recipes that come with the app |
+| `neuralforge/workspace.py`, `worker.py` | Datasets, the queue, and one process per run |
+| `neuralforge/history.py`, `hints.py` | Reading a run's measurements, and what to say about them |
+| `neuralforge/app/` | The window |
+| `workspace/` | Your datasets list and runs (not in Git) |
+| `legacy/` | The earlier web version, kept for reference. Nothing uses it. |
+
+A run's folder holds `run.json` (what was asked), `status.json`, `metrics.jsonl` (everything measured), `checkpoints/`, and
+`console.log` if you need to see an error in full.
+
+## Tests
+
 ```powershell
-pip install -e ./schemas
-pip install -e ./backend
-uvicorn backend.api.main:app --reload
+.venv\Scripts\python.exe -m pytest
 ```
 
-### 2. Frontend
-```powershell
-cd frontend
-npm install
-npm run dev
-```
+They train real models in real processes and click through the app, so they take about a minute.
 
-### 3. ML Engine
-```powershell
-pip install -e ./ml-engine
-# The engine is spawned automatically by the JobManager.
-```
+## Not there yet
 
-## Packaging
-We use `pyinstaller` to bundle the backend API and the ML worker into separate `--onedir` bundles to avoid PyTorch startup overhead. Tauri then uses these as `externalBin` sidecars.
+Comparing runs side by side, paper figures and tables, hyperparameter search, image and NCM recipes.
 
-See `ARCHITECTURE_V2.md` for full design specs.
+## License
+
+MIT

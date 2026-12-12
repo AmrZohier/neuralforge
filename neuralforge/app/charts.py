@@ -1,0 +1,168 @@
+"""One line chart over epochs, with a legend, a plain-language caption and a readout under the mouse."""
+from __future__ import annotations
+
+from bisect import bisect_left
+from dataclasses import dataclass
+
+import pyqtgraph as pg
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+
+from ..hints import METRIC_HELP, format_metric, metric_name
+from ..history import StageHistory
+from .theme import theme
+from .widgets import label
+
+pg.setConfigOptions(antialias=True)
+
+
+@dataclass
+class Line:
+    name: str
+    colour: str
+    xs: list[float]
+    ys: list[float]
+    faint: bool = False  # a noisy background trace, left out of the legend and the readout
+
+
+class Chart(QWidget):
+    def __init__(self, metric: str, height: int = 200):
+        super().__init__()
+        self.metric = metric
+        self._lines: list[Line] = []
+        self._reference: float | None = None
+        self._reference_fits = False
+        self._kept: tuple[float, float] | None = None
+        self._legend = label(wrap=True)
+        self._legend.setTextFormat(Qt.TextFormat.RichText)
+
+        top = QHBoxLayout()
+        top.addWidget(label(metric_name(metric), size=1, bold=True), alignment=Qt.AlignmentFlag.AlignTop)
+        top.addSpacing(12)
+        top.addWidget(self._legend, 1)
+
+        self.caption = label(METRIC_HELP.get(metric.removeprefix("val_"), ""), muted=True, wrap=True)
+
+        self._plot = pg.PlotWidget()
+        self._plot.setFixedHeight(height)
+        self._plot.setAccessibleName(f"{metric_name(metric)} chart")
+        self._plot.setMouseEnabled(x=False, y=False)
+        self._plot.setMenuEnabled(False)
+        self._plot.hideButtons()
+        self._plot.scene().sigMouseMoved.connect(self._hover)
+        self._plot.setLabel("bottom", "Epoch")
+        self._plot.getAxis("left").setWidth(56)
+        self._crosshair = pg.InfiniteLine(angle=90)
+        self._crosshair.hide()
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        layout.addLayout(top)
+        layout.addWidget(self.caption)
+        layout.addWidget(self._plot)
+
+    def explain(self, on: bool) -> None:
+        self.caption.setVisible(on and bool(self.caption.text()))
+
+    def show_lines(self, lines: list[Line], *, reference: float | None = None, kept: tuple[float, float] | None = None,
+                   epochs: float = 1) -> None:
+        """reference is the score of a trivial guess; kept is the point of the version that was saved."""
+        t = theme()
+        self._lines, self._kept = [x for x in lines if not x.faint and x.xs], kept
+        self._plot.clear()
+        self._plot.setBackground(t.surface)
+        for side in ("left", "bottom"):
+            axis = self._plot.getAxis(side)
+            axis.setPen(t.grid)
+            axis.setTextPen(t.muted)
+        self._plot.showGrid(y=True, alpha=0.15)
+        self._plot.setXRange(0, max(epochs, 1), padding=0.01)
+
+        for x in lines:
+            shade = pg.mkColor(x.colour)
+            shade.setAlpha(70 if x.faint else 255)
+            # One point is drawn as a dot, because a line needs two.
+            mark = {"symbol": "o", "symbolSize": 8, "symbolBrush": shade, "symbolPen": None} if len(x.xs) == 1 else {}
+            self._plot.plot(x.xs, x.ys, pen=pg.mkPen(shade, width=1 if x.faint else 2), **mark)
+        self._reference = reference
+        if reference is not None:
+            self._plot.addItem(pg.InfiniteLine(reference, angle=0, pen=pg.mkPen(t.muted, width=1, style=Qt.PenStyle.DashLine)))
+        if kept:
+            self._plot.plot([kept[0]], [kept[1]], pen=None, symbol="o", symbolSize=10, symbolBrush=t.validation,
+                            symbolPen=pg.mkPen(t.surface, width=2))
+        self._fit(lines)
+        self._crosshair.setPen(pg.mkPen(t.muted, width=1))
+        self._plot.addItem(self._crosshair, ignoreBounds=True)
+        self._fill_legend()
+
+    def _fit(self, lines: list[Line]) -> None:
+        """Fit the view to the averaged lines. An early spike in the raw loss, or a guess that is far worse than the model,
+        would flatten them, so those may fall outside."""
+        main = [y for x in self._lines for y in x.ys] or [y for x in lines for y in x.ys]
+        if not main:
+            return
+        low, high = min(main), max(main)
+        if self._reference is not None and max(high, self._reference) - min(low, self._reference) < 3 * (high - low):
+            low, high = min(low, self._reference), max(high, self._reference)
+        if high - low < 1e-6 * abs(high):
+            low, high = low - 0.05 * abs(low), high + 0.05 * abs(high)
+        self._reference_fits = self._reference is not None and low <= self._reference <= high
+        self._plot.setYRange(low, high, padding=0.08)
+
+    def _fill_legend(self, at: int | None = None) -> None:
+        """Names the lines. With `at`, also gives their values at that epoch."""
+        entries = []
+        for x in self._lines:
+            value = f" <b>{format_metric(self.metric, x.ys[at])}</b>" if at is not None and at < len(x.ys) else ""
+            entries.append(f'<span style="color:{x.colour}">●</span>&nbsp;{x.name}{value}')
+        if at is not None:
+            entries.append(f"at epoch {self._lines[0].xs[at]:.3g}")
+        else:
+            if self._kept:
+                entries.append(f"dot:&nbsp;version&nbsp;kept, epoch&nbsp;{self._kept[0]:g}")
+            if self._reference is not None:
+                entries.append(f"{'dashed' if self._reference_fits else 'off the chart'}:&nbsp;trivial&nbsp;guess, "
+                               f"{format_metric(self.metric, self._reference)}")
+            if self.metric == "val_loss":
+                entries.append("faint:&nbsp;training,&nbsp;every&nbsp;few&nbsp;batches")
+        self._legend.setText(" &nbsp; ".join(entries))
+
+    def _hover(self, position) -> None:
+        box = self._plot.getViewBox()
+        if not self._lines or not box.sceneBoundingRect().contains(position):
+            self.leaveEvent(None)
+            return
+        xs, wanted = self._lines[0].xs, box.mapSceneToView(position).x()
+        i = min(bisect_left(xs, wanted), len(xs) - 1)
+        if i and wanted - xs[i - 1] < xs[i] - wanted:
+            i -= 1
+        self._crosshair.setPos(xs[i])
+        self._crosshair.show()
+        self._fill_legend(i)
+
+    def leaveEvent(self, event) -> None:
+        if self._crosshair.isVisible():
+            self._crosshair.hide()
+            self._fill_legend()
+
+
+def draw_stage(chart: Chart, stage: StageHistory) -> None:
+    """Fill a chart with whatever the stage has measured for its metric."""
+    t, metric = theme(), chart.metric
+    epochs = [e["epoch"] for e in stage.finished]
+    if metric in ("learning_rate", "gradient_norm"):
+        chart.show_lines([Line("training", t.training, [s["at"] for s in stage.steps], [s[metric] for s in stage.steps])],
+                         epochs=stage.progress if stage.over else stage.epochs)
+        return
+    name = metric.removeprefix("val_")
+    lines = [Line("validation", t.validation, epochs, stage.series("val", metric))]
+    training = stage.series("train", name)
+    if training:
+        lines.append(Line("training", t.training, epochs, training))
+    if name == "loss":
+        lines.insert(0, Line("every few batches", t.training, [s["at"] for s in stage.steps], [s["loss"] for s in stage.steps], faint=True))
+    best = stage.best
+    chart.show_lines(lines, reference=stage.reference.get(metric),
+                     kept=(best["epoch"], best["val"][metric]) if best and metric in best["val"] else None,
+                     epochs=len(epochs) if stage.over else stage.epochs)

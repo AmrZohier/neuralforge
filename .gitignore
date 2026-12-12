@@ -1,66 +1,23 @@
-# =============================================================================
-# NeuralForge — .gitignore
-# =============================================================================
+# Runs, datasets list and checkpoints made by the app
+/workspace/
+/train.csv
 
-# ---------- Rust / Tauri ----------
-src-tauri/target/
-src-tauri/WixTools/
-src-tauri/gen/
-
-# ---------- Node / Frontend ----------
-frontend/node_modules/
-frontend/dist/
-frontend/.vite/
-node_modules/
-
-# ---------- Python / Backend / ML Engine ----------
+# Python
 __pycache__/
 *.py[cod]
-*$py.class
-*.egg-info/
-*.egg
-dist/
-build/
-*.whl
 .venv/
-venv/
-env/
-.env
-*.so
+.pytest_cache/
 
-# ---------- PyInstaller ----------
-*.spec
-backend/dist/
-backend/build/
+# Old code's build output
+legacy/**/node_modules/
+legacy/**/dist/
+legacy/**/target/
+legacy/**/gen/
+*.egg-info/
+/checkpoints/
 
-# ---------- SQLite ----------
-*.db
-*.db-shm
-*.db-wal
-
-# ---------- App Data (local training artifacts) ----------
-checkpoints/
-exports/
-datasets/
-
-# ---------- IDE / Editor ----------
+# Editors and OS
 .vscode/
 .idea/
-*.swp
-*.swo
-*~
 .DS_Store
 Thumbs.db
-
-# ---------- Testing ----------
-.coverage
-htmlcov/
-.pytest_cache/
-.mypy_cache/
-
-# ---------- OS ----------
-*.log
-*.tmp
-
-# ---------- Large local data ----------
-/train.csv
