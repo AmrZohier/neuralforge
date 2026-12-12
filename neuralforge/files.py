@@ -8,16 +8,19 @@ import time
 from pathlib import Path
 
 
-def replace(temp: Path, target: Path) -> None:
-    """os.replace, retried: Windows refuses it for a moment while the app is reading the target."""
+def _patiently(action):
+    """Windows refuses to open or replace a file for a moment while another process is replacing or reading it."""
     for attempt in range(40):
         try:
-            os.replace(temp, target)
-            return
+            return action()
         except PermissionError:
             if attempt == 39:
                 raise
             time.sleep(0.025)
+
+
+def replace(temp: Path, target: Path) -> None:
+    _patiently(lambda: os.replace(temp, target))
 
 
 def write_json(path: Path, data) -> None:
@@ -28,7 +31,7 @@ def write_json(path: Path, data) -> None:
 
 def read_json(path: Path, default=None):
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(_patiently(lambda: path.read_text(encoding="utf-8")))
     except FileNotFoundError:
         return default
 

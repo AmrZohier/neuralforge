@@ -22,6 +22,7 @@ class Line:
     colour: str
     xs: list[float]
     ys: list[float]
+    band: tuple[list[float], list[float]] | None = None  # shaded between a low and a high value at each point
     faint: bool = False  # a noisy background trace, left out of the legend and the readout
 
 
@@ -70,6 +71,7 @@ class Chart(QWidget):
         """reference is the score of a trivial guess; kept is the point of the version that was saved."""
         t = theme()
         self._lines, self._kept = [x for x in lines if not x.faint and x.xs], kept
+        self._has_faint = any(x.faint for x in lines)
         self._plot.clear()
         self._plot.setBackground(t.surface)
         for side in ("left", "bottom"):
@@ -82,6 +84,11 @@ class Chart(QWidget):
         for x in lines:
             shade = pg.mkColor(x.colour)
             shade.setAlpha(70 if x.faint else 255)
+            if x.band:
+                edges = [pg.PlotCurveItem(x.xs, ys) for ys in x.band]
+                pale = pg.mkColor(x.colour)
+                pale.setAlpha(45)
+                self._plot.addItem(pg.FillBetweenItem(*edges, brush=pale))
             # One point is drawn as a dot, because a line needs two.
             mark = {"symbol": "o", "symbolSize": 8, "symbolBrush": shade, "symbolPen": None} if len(x.xs) == 1 else {}
             self._plot.plot(x.xs, x.ys, pen=pg.mkPen(shade, width=1 if x.faint else 2), **mark)
@@ -99,7 +106,7 @@ class Chart(QWidget):
     def _fit(self, lines: list[Line]) -> None:
         """Fit the view to the averaged lines. An early spike in the raw loss, or a guess that is far worse than the model,
         would flatten them, so those may fall outside."""
-        main = [y for x in self._lines for y in x.ys] or [y for x in lines for y in x.ys]
+        main = [y for x in self._lines for ys in (x.ys, *(x.band or ())) for y in ys] or [y for x in lines for y in x.ys]
         if not main:
             return
         low, high = min(main), max(main)
@@ -124,7 +131,7 @@ class Chart(QWidget):
             if self._reference is not None:
                 entries.append(f"{'dashed' if self._reference_fits else 'off the chart'}:&nbsp;trivial&nbsp;guess, "
                                f"{format_metric(self.metric, self._reference)}")
-            if self.metric == "val_loss":
+            if self._has_faint:
                 entries.append("faint:&nbsp;training,&nbsp;every&nbsp;few&nbsp;batches")
         self._legend.setText(" &nbsp; ".join(entries))
 

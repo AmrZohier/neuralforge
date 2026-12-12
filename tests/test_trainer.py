@@ -3,7 +3,8 @@ import json
 import pytest
 import torch
 
-from neuralforge.history import History
+from neuralforge.history import History, Recording
+from neuralforge.pictures import curve
 from neuralforge.recipe import Recipe, Settings, Stage, load_recipes
 from neuralforge.recipes.table import TableRecipe
 from neuralforge.trainer import Diverged, Run, Stopped, train
@@ -155,3 +156,39 @@ def test_half_written_metrics_line_is_left_for_later(tmp_path):
     assert history.final is None
     path.write_text(line + "\n")
     assert history.refresh() and history.final == {"test_loss": 1.0}
+
+
+def test_watching_does_not_change_the_training(tmp_path):
+    """Even when the pictures use random numbers and switch the model's mode."""
+    class Watched(Recipe):
+        looking = True
+
+        def stages(self, run):
+            model = torch.nn.Sequential(torch.nn.Linear(4, 16), torch.nn.Dropout(0.5), torch.nn.Linear(16, 1))
+            data = [torch.randn(8, 4) for _ in range(5)]
+
+            def watch():
+                assert not model.training and not torch.is_grad_enabled()
+                model.train()
+                return [curve("Sine", torch.arange(2.0), torch.arange(2.0), model(torch.randn(2, 4)))]
+            yield Stage("only", model, data, lambda b: {"loss": (model(b) - b.sum(1, keepdim=True)).square().mean()},
+                        lambda: {"val_loss": model(torch.ones(1, 4)).item()}, watch=watch if self.looking else None)
+
+    class Unwatched(Watched):
+        looking = False
+
+    runs = [Run(tmp_path / r.__name__, Settings(epochs=4, device="cpu")) for r in (Watched, Unwatched)]
+    for recipe, run in zip((Watched, Unwatched), runs):
+        train(recipe(), run)
+    assert epochs_of(runs[0].folder) == epochs_of(runs[1].folder)
+    assert {p["title"] for p in Recording(runs[0].folder).stages["only"][0]["pictures"]} == {"Sine", "How far each layer has moved"}
+
+
+def test_a_mistake_in_the_pictures_does_not_stop_the_training(tmp_path):
+    class Clumsy(Recipe):
+        def stages(self, run):
+            model = torch.nn.Linear(1, 1)
+            yield Stage("only", model, [torch.ones(1, 1)], lambda b: {"loss": model(b).sum()}, lambda: {"val_loss": 1.0}, watch=lambda: 1 / 0)
+
+    train(Clumsy(), Run(tmp_path, Settings(epochs=2, device="cpu")))
+    assert "ZeroDivisionError" in History(tmp_path).notes[0]

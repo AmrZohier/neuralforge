@@ -5,14 +5,16 @@ from pathlib import Path
 
 from PySide6.QtCore import QFile, QModelIndex, QRect, QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QGuiApplication, QKeySequence, QPainter, QPalette
-from PySide6.QtWidgets import (QApplication, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
+from PySide6.QtWidgets import (QApplication, QGridLayout, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton,
                                QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
 from ..hints import format_metric, metric_name
 from ..recipe import load_recipes
 from ..workspace import ACTIVE, RunRecord, Workspace
+from .compare_page import ComparePage
 from .data_page import DataPage
 from .new_run_page import NewRunPage
+from .papers_page import PapersPage
 from .run_page import RunPage
 from .theme import GLYPHS, app_icon, glyph_font, icon, theme
 from .widgets import label, recolour
@@ -56,7 +58,7 @@ def summary(status: dict) -> str:
     if status["state"] != "finished":
         return {"queued": "Waiting", "starting": "Starting", "running": "Training", "stopped": "Stopped", "failed": "Failed"}[status["state"]]
     final = status.get("final", {})
-    key = next((k for k in ("test_accuracy", "test_r2", *final) if k in final), None)
+    key = next((k for k in ("test_accuracy", "test_r2", "test_solved", *final) if k in final), None)
     return f"{metric_name(key)} {format_metric(key, final[key])}" if key else "Finished"
 
 
@@ -76,6 +78,10 @@ class MainWindow(QMainWindow):
         self._new.clicked.connect(lambda: self.show_new_run())
         self._data = QPushButton("Data")
         self._data.clicked.connect(self.show_data)
+        self._compare = QPushButton("Compare")
+        self._compare.clicked.connect(self.show_compare)
+        self._papers = QPushButton("Papers")
+        self._papers.clicked.connect(self.show_papers)
         self.list = QListWidget()
         self.list.setItemDelegate(RunDelegate(self.list))
         self.list.setAccessibleName("Runs")
@@ -84,9 +90,9 @@ class MainWindow(QMainWindow):
         self.list.itemClicked.connect(self._open_item)
         self.list.currentItemChanged.connect(lambda item: item and self._open_item(item))
 
-        buttons = QHBoxLayout()
-        buttons.addWidget(self._new, 1)
-        buttons.addWidget(self._data, 1)
+        buttons = QGridLayout()
+        for i, button in enumerate((self._new, self._data, self._compare, self._papers)):
+            buttons.addWidget(button, i // 2, i % 2)
         side = QWidget()
         side.setFixedWidth(270)
         column = QVBoxLayout(side)
@@ -99,11 +105,13 @@ class MainWindow(QMainWindow):
             warning = label("Some recipes couldn't be loaded:\n" + "\n".join(self.problems), muted=True, wrap=True)
             column.addWidget(warning)
 
+        self.compare_page = ComparePage(workspace, recipes)
+        self.papers_page = PapersPage(workspace, recipes)
         self.run_page = RunPage(recipes, explain=settings.value("explain", True, type=bool))
         self.new_page = NewRunPage(workspace, recipes)
         self.data_page = DataPage(workspace)
         self.pages = QStackedWidget()
-        for page in (self.run_page, self.new_page, self.data_page):
+        for page in (self.run_page, self.new_page, self.data_page, self.compare_page, self.papers_page):
             self.pages.addWidget(page)
         whole = QWidget()
         layout = QHBoxLayout(whole)
@@ -121,6 +129,9 @@ class MainWindow(QMainWindow):
         self.new_page.created.connect(self._runs_created)
         self.new_page.add_data.connect(self._add_data_for_run)
         self.data_page.use.connect(lambda name: self.show_new_run(settings={"dataset": name}))
+
+        self.compare_page.start_paper.connect(self._start_paper)
+        self.papers_page.runs_added.connect(self.tick)
 
         refresh = QAction(self, shortcut=QKeySequence.StandardKey.Refresh, triggered=self.tick)
         self.addAction(refresh)
@@ -152,6 +163,21 @@ class MainWindow(QMainWindow):
         self.data_page.reload()
         self.pages.setCurrentWidget(self.data_page)
 
+    def show_compare(self) -> None:
+        self._leave_list()
+        self.compare_page.refresh(self._workspace.runs())
+        self.pages.setCurrentWidget(self.compare_page)
+
+    def show_papers(self) -> None:
+        self._leave_list()
+        self.papers_page.refresh(self._workspace.runs())
+        self.papers_page.reload()
+        self.pages.setCurrentWidget(self.papers_page)
+
+    def _start_paper(self, method_keys: list[str]) -> None:
+        self.show_papers()
+        self.papers_page.new_paper(method_keys)
+
     def show_run(self, run: RunRecord) -> None:
         if not (self.run_page.run and self.run_page.run.id == run.id):
             self.run_page.show_run(run)
@@ -178,8 +204,11 @@ class MainWindow(QMainWindow):
             if self._states.get(run.id) in ACTIVE and status["state"] in ("finished", "failed"):
                 QApplication.alert(self)
             self._states[run.id] = status["state"]
-        if self.pages.currentWidget() is self.run_page:
-            self.run_page.refresh()
+        page = self.pages.currentWidget()
+        if page is self.run_page:
+            page.refresh()
+        elif page in (self.compare_page, self.papers_page):
+            page.refresh(runs)
 
     def _rebuild_list(self, runs: list[RunRecord]) -> None:
         current = self.list.currentItem()
@@ -237,8 +266,11 @@ class MainWindow(QMainWindow):
     def _restyle(self) -> None:
         self._new.setIcon(icon("add"))
         self._data.setIcon(icon("data"))
+        self._compare.setIcon(icon("compare"))
+        self._papers.setIcon(icon("paper"))
         recolour(self)
-        self.run_page.restyle()
+        for page in (self.run_page, self.compare_page, self.papers_page):
+            page.restyle()
 
     def dragEnterEvent(self, event) -> None:
         if any(u.isLocalFile() for u in event.mimeData().urls()):
@@ -250,6 +282,8 @@ class MainWindow(QMainWindow):
             self.data_page.add(Path(url.toLocalFile()))
 
     def closeEvent(self, event) -> None:
+        self.papers_page.save()
+        self.papers_page.writing.stop_ai()
         self._settings.setValue("geometry", self.saveGeometry())
         self._settings.setValue("explain", self.run_page.explaining)
         super().closeEvent(event)

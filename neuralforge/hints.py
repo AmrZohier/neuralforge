@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from statistics import median
 
 from .history import History, StageHistory
+from .recipe import Recipe
 
 ORDER = {"problem": 0, "warning": 1, "tip": 2, "good": 3}
 
@@ -37,17 +38,37 @@ METRIC_HELP = {
                      "small ones, like walking quickly towards a house and then slowing down to find the door.",
     "gradient_norm": "The gradient norm is how hard the data is pushing the model to change. Steady or falling is healthy. "
                      "Sudden spikes mean unstable steps; nearly zero means nothing is being learned.",
+    "solved": "The share of puzzles solved completely. One wrong cell means a puzzle doesn't count, so this can stay at zero for a while and "
+              "then climb quickly.",
+    "satisfied": "The share of each answer that follows the rules. It moves earlier than the solved score, so it shows progress sooner.",
+    "rebuilt": "The share of solutions that can be rebuilt exactly from their concepts. The solver can't do better than this, so it should get "
+               "close to 100%.",
+    "concepts_used": "The share of the vocabulary that is used at all. Very low means most concepts are wasted.",
+    "vocabulary_limit": "The share of test puzzles the vocabulary can describe perfectly: the best the solver could possibly score.",
+    "rounds_per_puzzle": "How many times the model runs to answer one puzzle. Fewer is faster.",
+    "milliseconds_per_puzzle": "Time to answer one puzzle when many are answered together. It depends on what else the computer is doing.",
+    "training_teraflops": "How much computing the training took, estimated from the size of the model. Use it to compare methods fairly.",
+    "solved_before_practice": "The share of test puzzles solved before the practice stage.",
 }
+PERCENTAGES = ("accuracy", "recall", "solved", "satisfied", "rebuilt", "used", "limit", "right")
+
+
+NAMES = {"rmse": "RMSE", "r2": "R²", "f1": "F1", "solved": "Puzzles solved", "satisfied": "Rules followed", "rebuilt": "Solutions rebuilt",
+         "rounds_per_puzzle": "Rounds per puzzle", "milliseconds_per_puzzle": "Time per puzzle (ms)", "training_teraflops": "Training cost (TFLOP)"}
 
 
 def metric_name(key: str) -> str:
     """val_balanced_accuracy -> Balanced accuracy"""
     key = key.removeprefix("val_").removeprefix("test_").removeprefix("train_")
-    return {"rmse": "RMSE", "r2": "R²", "f1": "F1"}.get(key, key.replace("_", " ").capitalize())
+    return NAMES.get(key, key.replace("_", " ").capitalize())
+
+
+def is_percentage(key: str) -> bool:
+    return any(word in key for word in PERCENTAGES)
 
 
 def format_metric(key: str, value: float) -> str:
-    if "accuracy" in key or "recall" in key:
+    if is_percentage(key):
         return f"{value:.1%}"
     return f"{value:.4g}"
 
@@ -75,6 +96,8 @@ def explain_now(history: History, state: str) -> str:
         parts[0] += f"the model is right {best['val']['val_accuracy']:.1%} of the time on examples it has never learned from."
         if guess:
             parts.append(f"Always guessing the most common class would score {guess:.1%}.")
+    elif "val_solved" in best["val"]:
+        parts[0] += f"it completely solves {best['val']['val_solved']:.1%} of puzzles it has never seen."
     else:
         parts[0] += (f"its best {metric_name(stage.monitor).lower()} on examples it has never learned from is "
                      f"{format_metric(stage.monitor, best['val'][stage.monitor])}.")
@@ -88,10 +111,12 @@ def explain_now(history: History, state: str) -> str:
         parts.append(f"Training stopped early because it had stopped improving. The version from epoch {best['epoch']} is the one kept.")
     elif state == "finished":
         parts.append(f"The version from epoch {best['epoch']} is the one kept.")
+    if stage.about and state == "running":
+        parts.insert(0, stage.about)
     return " ".join(parts)
 
 
-def advise(history: History, settings: dict, state: str, repeats: int = 1) -> list[Hint]:
+def advise(history: History, settings: dict, state: str, repeats: int = 1, recipe: type[Recipe] = Recipe) -> list[Hint]:
     """Everything worth saying about a run, most urgent first. `repeats` is how many seeds these settings are run with."""
     if not history.stages:
         return []
@@ -99,6 +124,7 @@ def advise(history: History, settings: dict, state: str, repeats: int = 1) -> li
     found: list[Hint] = []
     for rule in RULES:
         found += rule(stage, settings, history, state)
+    found += recipe.hints(history, settings, state)
     if not found and len(stage.finished) >= 2:
         found.append(_healthy(stage))
     if state == "finished" and history.final and repeats == 1:
@@ -128,7 +154,7 @@ def _diverged(stage: StageHistory, settings: dict, history: History, state: str)
 
 def _unstable(stage: StageHistory, settings: dict, history: History, state: str) -> Iterator[Hint]:
     losses = [s["loss"] for s in stage.steps]
-    if stage.diverged or len(losses) < 12:
+    if stage.diverged or len(losses) < 12 or stage.monitor != "val_loss":  # trial and error has no loss that should fall
         return
     recent, lowest = sum(losses[-4:]) / 4, min(losses[:-4])
     if recent > 2 * lowest and recent > losses[0]:

@@ -17,17 +17,23 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     import torch
 
+    from .hints import Hint
+    from .history import History
     from .trainer import Run
 
 
 def setting(default, help: str, *, label: str = "", group: str = "Model", choices: tuple = (),
-            low: float | None = None, high: float | None = None, kind: str = "") -> Any:
+            low: float | None = None, high: float | None = None, kind: str = "", without: Any = None,
+            only_if: tuple[str, Any] | None = None) -> Any:
     """One field of a recipe's Settings. The app builds its form, checks and explanations from this.
 
     `kind` picks a special editor: "dataset" (a registered dataset), "column" or "columns"
-    (from the chosen dataset).
+    (from the chosen dataset). `without` is the value that switches this part of the method off; papers
+    then suggest testing the method without it. `only_if` is a (setting, value) pair: unless that setting
+    has that value, this one does nothing and the form hides it.
     """
-    meta = {"help": help, "label": label, "group": group, "choices": choices, "low": low, "high": high, "kind": kind}
+    meta = {"help": help, "label": label, "group": group, "choices": choices, "low": low, "high": high, "kind": kind,
+            "without": without, "only_if": only_if}
     if isinstance(default, list):
         return field(default_factory=lambda: list(default), metadata=meta)
     return field(default=default, metadata=meta)
@@ -89,6 +95,12 @@ class Settings:
         return dataclasses.asdict(self)
 
 
+def applies(f: dataclasses.Field, settings: dict) -> bool:
+    """Whether a setting does anything, given the others."""
+    condition = f.metadata["only_if"]
+    return condition is None or settings.get(condition[0]) == condition[1]
+
+
 def label_of(f: dataclasses.Field) -> str:
     return f.metadata.get("label") or f.name.replace("_", " ").capitalize()
 
@@ -127,6 +139,9 @@ class Stage:
     evaluate:  called after each epoch without gradients, returns {"val_loss": ..., ...}.
     reference: what a trivial guess would score on the same metrics, so hints can tell whether
                the model has learned anything.
+    watch:     returns pictures (see pictures.py) of what the model is doing right now. Called every
+               second or so without gradients; it cannot affect the training.
+    about:     one sentence on what this stage is for. Worth writing when there are several.
     """
 
     name: str
@@ -139,6 +154,8 @@ class Stage:
     epochs: int | None = None
     learning_rate: float | None = None
     reference: dict[str, float] = field(default_factory=dict)
+    watch: Callable[[], list[dict]] | None = None
+    about: str = ""
 
 
 class Recipe:
@@ -157,6 +174,11 @@ class Recipe:
     def finish(self, run: "Run") -> dict[str, float]:
         """Score the trained model on data it has never influenced. Returns the final numbers."""
         return {}
+
+    @staticmethod
+    def hints(history: "History", settings: dict, state: str) -> "list[Hint]":
+        """Advice that only makes sense for this recipe. Shown with the general hints."""
+        return []
 
 
 PROJECT = Path(__file__).resolve().parent.parent

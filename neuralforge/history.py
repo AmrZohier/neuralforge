@@ -15,6 +15,7 @@ class StageHistory:
     reference: dict[str, float]
     parameters: int
     device: str
+    about: str = ""
     steps: list[dict] = field(default_factory=list)
     finished: list[dict] = field(default_factory=list)  # one entry per finished epoch
     diverged: bool = False
@@ -37,34 +38,65 @@ class StageHistory:
         return bool(self.finished) and (len(self.finished) >= self.epochs or self.finished[-1]["stopped_early"])
 
 
-class History:
-    def __init__(self, folder: Path):
-        self._path = Path(folder) / "metrics.jsonl"
-        self.stages: list[StageHistory] = []
-        self.final: dict[str, float] | None = None
-        self.notes: list[str] = []
-        self._size, self._file_id = 0, None
-        self.refresh()
+class _Tail:
+    """Reads a growing file of JSON lines, a bit at a time, while another process writes it."""
 
-    def refresh(self) -> bool:
-        """Read anything new. Returns True if there was something."""
+    def __init__(self, path: Path):
+        self._path = path
+        self._size, self._file_id = 0, None
+
+    def read(self) -> tuple[bool, list[dict]]:
+        """What is new since last time. The first value is True if everything read before must be forgotten."""
         try:
             file = self._path.stat()
         except FileNotFoundError:
-            return False
-        if file.st_ino != self._file_id:  # first look, or a resume replaced the file with a trimmed one
-            self.stages, self.final, self.notes, self._size = [], None, [], 0
-            self._file_id = file.st_ino
+            return False, []
+        replaced = file.st_ino != self._file_id  # first look, or a resume replaced the file with a trimmed one
+        if replaced:
+            self._size, self._file_id = 0, file.st_ino
         if file.st_size == self._size:
-            return False
+            return replaced, []
         with self._path.open("rb") as f:
             f.seek(self._size)
             new = f.read()
         new = new[:new.rfind(b"\n") + 1]  # the last line may still be half written
         self._size += len(new)
-        for line in new.splitlines():
-            self._add(json.loads(line))
-        return bool(new)
+        return replaced, [json.loads(line) for line in new.splitlines()]
+
+
+class Recording:
+    """The pictures taken during a run, by stage. "test" holds those of the final test."""
+
+    def __init__(self, folder: Path):
+        self._tail = _Tail(Path(folder) / "watch.jsonl")
+        self.stages: dict[str, list[dict]] = {}
+        self.refresh()
+
+    def refresh(self) -> bool:
+        replaced, frames = self._tail.read()
+        if replaced:
+            self.stages = {}
+        for frame in frames:
+            self.stages.setdefault(frame["stage"], []).append(frame)
+        return replaced or bool(frames)
+
+
+class History:
+    def __init__(self, folder: Path):
+        self._tail = _Tail(Path(folder) / "metrics.jsonl")
+        self.stages: list[StageHistory] = []
+        self.final: dict[str, float] | None = None
+        self.notes: list[str] = []
+        self.refresh()
+
+    def refresh(self) -> bool:
+        """Read anything new. Returns True if there was something."""
+        replaced, events = self._tail.read()
+        if replaced:
+            self.stages, self.final, self.notes = [], None, []
+        for event in events:
+            self._add(event)
+        return replaced or bool(events)
 
     def _add(self, event: dict) -> None:
         match event["type"]:
@@ -73,7 +105,7 @@ class History:
                     self.notes.append(event["text"])
             case "stage":
                 self.stages.append(StageHistory(event["stage"], event["epochs"], event["monitor"], event["goal"],
-                                                event["reference"], event["parameters"], event["device"]))
+                                                event["reference"], event["parameters"], event["device"], event.get("about", "")))
             case "step":
                 self.stages[-1].steps.append(event)
             case "epoch":

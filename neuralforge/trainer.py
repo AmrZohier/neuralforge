@@ -1,17 +1,18 @@
 """Trains any Recipe. This is the one training loop in the project."""
 from __future__ import annotations
 
+import itertools
 import json
 import math
-import random
 import time
 from pathlib import Path
 
-import numpy as np
 import torch
 
 from .files import read_json, replace, sha256, write_json
 from .recipe import Recipe, Settings, Stage
+from .seeding import random_state, restore_random, same_answer_every_time, seed_everything
+from .watch import Watcher
 
 LOG_EVERY_SECONDS = 0.3
 
@@ -28,7 +29,8 @@ class Run:
     """A training run in progress: what a recipe can use, and where everything is recorded.
 
     Folder layout: run.json (what was asked for), status.json (where it is), metrics.jsonl
-    (everything measured), checkpoints/<stage>.best.pt and <stage>.last.pt.
+    (everything measured), watch.jsonl (pictures of the model at work), checkpoints/<stage>.best.pt
+    and <stage>.last.pt.
     """
 
     def __init__(self, folder: Path, settings: Settings, datasets: dict[str, str] | None = None):
@@ -42,6 +44,7 @@ class Run:
         self._checkpoints = self.folder / "checkpoints"
         self._checkpoints.mkdir(parents=True, exist_ok=True)
         self._metrics = self.folder / "metrics.jsonl"
+        self._watch = self.folder / "watch.jsonl"
         self._stop_file = self.folder / "stop"
 
     def dataset(self, name: str) -> Path:
@@ -59,9 +62,21 @@ class Run:
         write_json(record, known | {name: {"path": str(path), "sha256": digest}})
         return path
 
+    def cache(self, name: str) -> Path:
+        """A file that any run may reuse, for things that are slow to make and always come out the same."""
+        folder = self.folder.parent / "_cache"
+        folder.mkdir(exist_ok=True)
+        return folder / name
+
     def log(self, type: str, **fields) -> None:
         with self._metrics.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"type": type, "time": time.time(), **fields}, default=float) + "\n")
+
+    def show(self, pictures: list[dict], *, stage: str = "test", at: float = 0, kept: bool = True) -> None:
+        """Record pictures (see pictures.py). Recipes call this in finish() for pictures of the final test."""
+        if pictures:
+            with self._watch.open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"stage": stage, "at": at, "kept": kept, "pictures": pictures}) + "\n")
 
     def note(self, text: str) -> None:
         """Tell the user something about the data or model, in plain words. Shown next to the hints."""
@@ -79,30 +94,28 @@ class Run:
         return self._checkpoints / f"{stage}.{which}.pt"
 
     def forget_after(self, stage: str, epoch: int) -> None:
-        """Drop what was logged after the checkpoint we resume from, so nothing is counted twice."""
-        if not self._metrics.exists():
-            return
-        kept = []
-        for line in self._metrics.read_text(encoding="utf-8").splitlines():
-            event = json.loads(line)
-            mine = event.get("stage") == stage
-            if mine and epoch == 0:
-                break
-            kept.append(line)
-            if mine and event["type"] == "epoch" and event["epoch"] == epoch:
-                break
-        temp = self._metrics.with_suffix(".tmp")
-        temp.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
-        replace(temp, self._metrics)
+        """Drop what was recorded after the checkpoint we resume from, so nothing is counted twice."""
+        def started_over(event: dict) -> bool:
+            return event.get("stage") == stage and (epoch == 0 or event.get("at", event.get("epoch", 0)) > epoch)
+
+        for path in (self._metrics, self._watch):
+            if not path.exists():
+                continue
+            lines = path.read_text(encoding="utf-8").splitlines()
+            kept = itertools.takewhile(lambda line: not started_over(json.loads(line)), lines)
+            temp = path.with_suffix(".tmp")
+            temp.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
+            replace(temp, path)
 
 
 def train(recipe: Recipe, run: Run) -> dict[str, float]:
     """Train every stage, resuming from whatever is already in the run folder. Returns the final numbers."""
+    same_answer_every_time()
     stages = recipe.stages(run)
     names: set[str] = set()
     while True:
         # Seeded per stage, so a resumed run that skips finished stages builds later models identically.
-        _seed_everything(run.settings.seed * 1000 + len(names))
+        seed_everything(run.settings.seed * 1000 + len(names))
         stage = next(stages, None)
         if stage is None:
             break
@@ -110,7 +123,7 @@ def train(recipe: Recipe, run: Run) -> dict[str, float]:
             raise ValueError(f"Two stages are both called {stage.name!r}; stage names must be different")
         names.add(stage.name)
         _train_stage(run, stage)
-    _seed_everything(run.settings.seed * 1000 + 999)
+    seed_everything(run.settings.seed * 1000 + 999)
     with torch.no_grad():
         final = {k: float(v) for k, v in recipe.finish(run).items()}
     run.log("final", metrics=final)
@@ -136,24 +149,26 @@ def _train_stage(run: Run, stage: Stage) -> None:
     shape = (lambda i: 0.5 * (1 + math.cos(math.pi * min(i / total, 1)))) if s.schedule == "cosine" else (lambda i: 1.0)
     schedule = torch.optim.lr_scheduler.LambdaLR(optimizer, shape)
     better = (lambda a, b: a < b) if stage.goal == "min" else (lambda a, b: a > b)
+    watcher = Watcher(run, stage)  # before any saved weights are loaded, so it knows where the model started
 
     if saved:
         model.load_state_dict(saved["model"])
         optimizer.load_state_dict(saved["optimizer"])
         schedule.load_state_dict(saved["schedule"])
-        _restore_random(saved["random"])
+        restore_random(saved["random"])
         first, best_value, since_best = saved["epoch"] + 1, saved["best_value"], saved["since_best"]
         run.forget_after(stage.name, saved["epoch"])
     else:
         first, best_value, since_best = 1, math.inf if stage.goal == "min" else -math.inf, 0
         run.forget_after(stage.name, 0)
         run.log("stage", stage=stage.name, epochs=epochs, batches=batches, monitor=stage.monitor, goal=stage.goal,
-                reference=stage.reference, parameters=sum(p.numel() for p in model.parameters()), device=str(run.device))
+                reference=stage.reference, about=stage.about, parameters=sum(p.numel() for p in model.parameters()), device=str(run.device))
+        watcher.look(0)
 
     for epoch in range(first, epochs + 1):
         started = time.time()
         model.train()
-        averages = _train_epoch(run, stage, model, optimizer, schedule, epoch, batches)
+        averages = _train_epoch(run, stage, model, optimizer, schedule, watcher, epoch, batches)
         model.eval()
         with torch.no_grad():
             scores = {k: float(v) for k, v in stage.evaluate().items()}
@@ -163,8 +178,9 @@ def _train_stage(run: Run, stage: Stage) -> None:
         if not math.isfinite(value):
             _diverged(run, stage, epoch)
 
-        is_best = better(value, best_value)
-        best_value, since_best = (value, 0) if is_best else (best_value, since_best + 1)
+        since_best = 0 if better(value, best_value) else since_best + 1
+        is_best = not better(best_value, value)  # a tie goes to the later version, which has trained longer
+        best_value = value if is_best else best_value
         if is_best:
             _save(best, {"model": model.state_dict(), "epoch": epoch, stage.monitor: value})
         done = epoch == epochs or bool(s.patience and since_best >= s.patience)
@@ -172,15 +188,16 @@ def _train_stage(run: Run, stage: Stage) -> None:
                 seconds=time.time() - started, stopped_early=done and epoch < epochs)
         _save(last, {"epoch": epoch, "done": done, "best_value": best_value, "since_best": since_best,
                      "model": model.state_dict(), "optimizer": optimizer.state_dict(), "schedule": schedule.state_dict(),
-                     "random": _random_state()})
+                     "random": random_state()})
         if done:
             break
 
     model.load_state_dict(torch.load(best, map_location=run.device)["model"])
     model.eval()
+    watcher.look(epoch, kept=True)
 
 
-def _train_epoch(run: Run, stage: Stage, model, optimizer, schedule, epoch: int, batches: int) -> dict[str, float]:
+def _train_epoch(run: Run, stage: Stage, model, optimizer, schedule, watcher: Watcher, epoch: int, batches: int) -> dict[str, float]:
     parameters = [p for p in model.parameters() if p.requires_grad]
     limit = run.settings.grad_clip or math.inf
     totals: dict[str, float] = {}
@@ -208,6 +225,7 @@ def _train_epoch(run: Run, stage: Stage, model, optimizer, schedule, epoch: int,
             run.log("step", stage=stage.name, epoch=epoch, at=epoch - 1 + i / batches, learning_rate=rate,
                     loss=recent["loss"] / len(pending), gradient_norm=recent["gradient_norm"] / len(pending))
             pending, logged = [], time.time()
+            watcher.look_if_due(epoch - 1 + i / batches)
             run.check_stop()
     return {k: v / batches for k, v in totals.items()}
 
@@ -228,22 +246,3 @@ def _save(path: Path, data: dict) -> None:
     temp = path.with_suffix(".tmp")
     torch.save(data, temp)
     replace(temp, path)
-
-
-def _seed_everything(seed: int) -> None:
-    random.seed(seed)
-    np.random.seed(seed % 2**32)
-    torch.manual_seed(seed)
-
-
-def _random_state() -> dict:
-    return {"python": random.getstate(), "numpy": np.random.get_state(), "torch": torch.get_rng_state(),
-            "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else []}
-
-
-def _restore_random(state: dict) -> None:
-    random.setstate(state["python"])
-    np.random.set_state(state["numpy"])
-    torch.set_rng_state(state["torch"])
-    if state["cuda"]:
-        torch.cuda.set_rng_state_all(state["cuda"])

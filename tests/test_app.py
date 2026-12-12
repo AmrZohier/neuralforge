@@ -10,11 +10,16 @@ from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
+from neuralforge.app import papers_page
 from neuralforge.app.window import MainWindow
 from neuralforge.files import read_json
 from neuralforge.history import History
+from neuralforge.papers import papers
 from neuralforge.recipe import PROJECT, load_recipes
 from neuralforge.trainer import Run, train
+
+PUZZLE = load_recipes()[0]["puzzle"].Settings.from_dict(
+    {"puzzle": "sudoku4", "train_puzzles": 128, "val_puzzles": 20, "test_puzzles": 20, "epochs": 2, "vocabulary_epochs": 2, "device": "cpu"}).to_dict()
 
 
 @pytest.fixture(scope="session")
@@ -130,3 +135,55 @@ def test_template_recipe_works(tmp_path):
     final = train(recipe(), run)
     assert final["test_loss"] < 0.1 < History(run.folder).stages[0].reference["val_loss"]
     assert read_json(run.folder / "datasets.json") is None
+
+
+def test_the_pictures_can_be_watched_and_replayed(app, open_window, workspace):
+    workspace.create_seeds("puzzle", PUZZLE, [0], "puzzle")
+    window = open_window()
+    wait(app, lambda: state(window) == "finished")
+    window.tick()
+    watch = window.run_page._watch
+    assert [watch._stage.itemText(i) for i in range(watch._stage.count())] == ["Stage: vocabulary", "Stage: solver", "Final test"]
+    watch._stage.setCurrentIndex(1)
+    assert [v.kind for v in watch._views] == ["boards", "boards", "bars"]
+    watch._slider.setValue(0)
+    assert watch._when.text() == "Before learning"
+    click(window.run_page, "Replay")
+    wait(app, lambda: watch._slider.value() == watch._slider.maximum() and not watch._timer.isActive())
+
+
+def test_settings_that_do_nothing_are_hidden(app, open_window, workspace):
+    window = open_window()
+    window.show_new_run(recipe="puzzle")
+    editors = window.new_page._editors
+    assert editors["codebook"].isVisibleTo(window) and not editors["fair_match"].isVisibleTo(window)
+    editors["model"].setCurrentText("tokens")
+    assert not editors["codebook"].isVisibleTo(window) and editors["fair_match"].isVisibleTo(window)
+
+
+def test_from_comparison_to_paper(app, open_window, workspace, monkeypatch):
+    for model in ("concepts", "tokens"):
+        workspace.create_seeds("puzzle", PUZZLE | {"model": model}, [0], model)
+    window = open_window()
+    wait(app, lambda: all(r.status["state"] == "finished" for r in workspace.runs()))
+    click(window, "Compare")
+    assert len(window.compare_page._picked) == 2 and "only one seed" in window.compare_page._verdicts.text()
+
+    monkeypatch.setattr(papers_page.QInputDialog, "getText", lambda *args: ("Mazes", True))
+    click(window.compare_page, "Start a paper with these")
+    page = window.papers_page
+    assert window.pages.currentWidget() is page and len(page._chosen()) == 2
+    window._timer.stop()
+    click(page, "Train 2 more")
+    assert sum(r.status["state"] == "queued" for r in workspace.runs()) + sum(r.status["state"] in ("starting", "running") for r in workspace.runs()) == 2
+
+    writing = page.writing
+    page.tabs.setCurrentWidget(writing)
+    writing.go_to("Results")
+    writing.editor.setPlainText("My own words.")
+    click(page, "Draft it from the results")
+    assert writing.editor.toPlainText() == "My own words."  # offered, not imposed
+    click(page, "Use this text")
+    writing.editor.insertPlainText("Typed last. ")
+    window.close()
+    assert "Typed last." in papers(workspace)[0].text("Results")

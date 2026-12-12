@@ -13,7 +13,7 @@ if ($TorchFrom) {
     & $venv -m pip install torch --index-url https://download.pytorch.org/whl/cu128
     if ($LASTEXITCODE) { throw "Installing PyTorch failed" }
 }
-& $venv -m pip install numpy pandas pyarrow psutil PySide6-Essentials pyqtgraph pytest
+& $venv -m pip install numpy pandas pyarrow psutil PySide6-Essentials pyqtgraph matplotlib SciencePlots pytest
 if ($LASTEXITCODE) { throw "Installing the app's packages failed" }
 & $venv -c "import torch; print('PyTorch', torch.__version__, '| GPU:', torch.cuda.get_device_name() if torch.cuda.is_available() else 'none')"
 Write-Host "Done. Double-click NeuralForge.cmd to open the app."

@@ -47,6 +47,8 @@ class Table:
     category_sizes: list[int]
     classes: list[str] | None  # None for regression
     target_scale: float
+    number_names: list[str]  # the column each numeric input comes from
+    category_names: list[str]
     preprocessing: dict  # everything needed to prepare new rows the same way
     notes: list[str]
 
@@ -125,7 +127,7 @@ def prepare_table(path: Path, target: str, *, ignore: list[str] = (), task: str 
         return Part(torch.tensor(np.concatenate([dense, flags], axis=1)), torch.tensor(codes), y)
 
     return Table(part(train), part(val), part(test), category_sizes=[len(categories[c]) + 1 for c in categorical], classes=classes,
-                 target_scale=target_scale, notes=notes,
+                 target_scale=target_scale, number_names=numeric + gaps, category_names=categorical, notes=notes,
                  preprocessing={"target": target, "task": task, "classes": classes, "numeric": numeric, "missing_flags": gaps,
                                 "median": median.to_dict(), "mean": mean.to_dict(), "scale": scale.to_dict(),
                                 "categories": categories, "target_mean": target_mean, "target_scale": target_scale,

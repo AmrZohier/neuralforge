@@ -3,16 +3,19 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QMenu, QProgressBar, QPushButton, QSizePolicy, QTabWidget, QToolButton,
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QMenu, QMessageBox, QProgressBar, QPushButton, QSizePolicy, QTabWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
 from ..hints import METRIC_HELP, Hint, advise, explain_now, format_metric, metric_name
 from ..history import History, StageHistory
 from ..recipe import Recipe, label_of
 from ..workspace import ACTIVE, RunRecord
+from .background import in_background
 from .charts import Chart, draw_stage
 from .theme import GLYPHS, glyph_font, icon, theme
+from .watch_tab import WatchTab
 from .widgets import colour, empty, fill, label, line, scrolling, simple_table
 
 
@@ -79,6 +82,9 @@ class RunPage(QWidget):
         copy = QPushButton("Copy to a new run")
         copy.setToolTip("Opens the New run page with these settings filled in")
         copy.clicked.connect(lambda: self.copy.emit(self.run, {}))
+        self._figures = QPushButton("Save figures")
+        self._figures.setToolTip("Every chart and picture as PDF and PNG, ready for a paper")
+        self._figures.clicked.connect(self._save_figures)
         self._more = QToolButton()
         self._more.setToolTip("More")
         self._more.setAccessibleName("More")
@@ -94,7 +100,7 @@ class RunPage(QWidget):
         names.addWidget(self._subtitle)
         header = QHBoxLayout()
         header.addLayout(names, 1)
-        for button in (self._stop, self._resume, copy, self._more):
+        for button in (self._stop, self._resume, copy, self._figures, self._more):
             header.addWidget(button, alignment=Qt.AlignmentFlag.AlignTop)
 
         self._now = label(size=1, wrap=True)
@@ -104,13 +110,12 @@ class RunPage(QWidget):
 
         self._stage = QComboBox()
         self._stage.currentIndexChanged.connect(lambda: self._draw(force=True))
-        self._explain = QCheckBox("Explain the charts")
+        self._explain = QCheckBox("Explain what I'm seeing")
         self._explain.setChecked(explain)
         self._explain.toggled.connect(self._toggle_explanations)
         options = QHBoxLayout()
         options.addWidget(self._stage)
         options.addStretch()
-        options.addWidget(self._explain)
 
         charts = QWidget()
         self._chart_area = QVBoxLayout(charts)
@@ -123,6 +128,10 @@ class RunPage(QWidget):
         self._settings = simple_table("Setting", "Value", "What it does")
         self._tabs = QTabWidget()
         self._tabs.setDocumentMode(True)
+        self._watch = WatchTab()
+        self._watch.explain(explain)
+        self._tabs.setCornerWidget(self._explain)
+        self._tabs.addTab(self._watch, "Watch it learn")
         self._tabs.addTab(scrolling(charts), "Charts")
         self._tabs.addTab(self._results, "Results")
         self._tabs.addTab(self._settings, "Settings")
@@ -169,7 +178,8 @@ class RunPage(QWidget):
         self._clear_hints()
         self._stage.clear()
         self._clear_charts()
-        self._tabs.setCurrentIndex(0)
+        self._watch.show_run(run.folder)
+        self._tabs.setCurrentIndex(0 if self._watch.has_pictures or run.status["state"] in (*ACTIVE, "queued") else 1)
         self.refresh(force=True)
 
     def refresh(self, force: bool = False) -> None:
@@ -188,6 +198,7 @@ class RunPage(QWidget):
         self._resume.setEnabled(not status.get("diverged"))
         self._resume.setToolTip("Resuming would explode again. Use the fix in the hints." if status.get("diverged") else "")
         self._delete.setEnabled(state not in ACTIVE)
+        self._figures.setVisible(any(len(stage.finished) > 1 for stage in self._history.stages))
         self._more.setIcon(icon("more"))
 
         now = explain_now(self._history, state)
@@ -195,7 +206,9 @@ class RunPage(QWidget):
             now = f"It failed: {status['error']}"
         self._now.setText("Stopping…" if stopping else now)
         self._show_progress(state)
-        self._show_hints(advise(self._history, self.run.info["settings"], state, self.run.info["repeats"]))
+        self._watch.refresh(live=state in (*ACTIVE, "queued"))
+        self._show_hints(advise(self._history, self.run.info["settings"], state, self.run.info["repeats"],
+                                self._recipes.get(self.run.info["recipe"], Recipe)))
         if changed:
             while self._stage.count() < len(self._history.stages):
                 self._stage.addItem(f"Stage: {self._history.stages[self._stage.count()].name}")
@@ -207,6 +220,7 @@ class RunPage(QWidget):
     def restyle(self) -> None:
         """Windows switched between light and dark."""
         self._shown_hints = []
+        self._watch.restyle()
         self.refresh(force=True)
 
     def _show_progress(self, state: str) -> None:
@@ -228,6 +242,30 @@ class RunPage(QWidget):
             left = (stage.epochs - stage.progress) * sum(recent) / len(recent)
             text += f"  ·  at most {duration(left)} left"
         self._progress_text.setText(f"{text}  ·  training on the {'GPU' if stage.device.startswith('cuda') else 'processor'}")
+
+    def _save_figures(self) -> None:
+        run = self.run
+        self._figures.setEnabled(False)
+        self._figures.setText("Saving…")
+
+        def over() -> None:
+            self._figures.setText("Save figures")
+            self._figures.setEnabled(True)
+
+        def saved(folder) -> None:
+            over()
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+        def failed(problem: str) -> None:
+            over()
+            QMessageBox.warning(self, "NeuralForge", f"The figures couldn't be saved: {problem}")
+
+        def draw():
+            from .. import figures  # here because loading matplotlib would slow down opening the app
+            folder = run.folder / "figures"
+            figures.save(figures.of_run(run), folder)
+            return folder
+        in_background(draw, saved, failed)
 
     # ---- charts
     def _draw(self, force: bool = False) -> None:
@@ -256,6 +294,7 @@ class RunPage(QWidget):
         self._charts = []
 
     def _toggle_explanations(self, on: bool) -> None:
+        self._watch.explain(on)
         for chart in self._charts:
             chart.explain(on)
 
@@ -283,7 +322,8 @@ class RunPage(QWidget):
             rows += [(_result_name(k), format_metric(k, v), _meaning(k)) for k, v in self._history.final.items()]
         for stage in self._history.stages:
             if stage.best:
-                rows += [(f"Best validation {metric_name(k).lower()}", format_metric(k, v), f"Epoch {stage.best['epoch']}" + (f" of stage {stage.name}" if len(self._history.stages) > 1 else ""))
+                rows += [(f"Best validation {metric_name(k).lower()}", format_metric(k, v),
+                          f"Epoch {stage.best['epoch']}" + (f" of stage {stage.name}" if len(self._history.stages) > 1 else ""))
                          for k, v in stage.best["val"].items()]
             rows.append(("Size of the model", f"{stage.parameters:,}", "Numbers the model can adjust while learning"))
         rows += [("Note", "", note) for note in self._history.notes]
@@ -314,4 +354,4 @@ def _meaning(metric: str) -> str:
         known = METRIC_HELP.get(metric.removeprefix("test_"), "").split(". ")[0].rstrip(".")
         return f"{known}. Measured once, on examples kept aside until the end" if known else \
             "Measured once, on examples kept aside until the end"
-    return ""
+    return METRIC_HELP.get(metric, "")

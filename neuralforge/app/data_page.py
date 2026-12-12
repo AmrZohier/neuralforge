@@ -4,11 +4,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pandas as pd
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QListWidget, QListWidgetItem, QPushButton, QTabWidget, QVBoxLayout, QWidget
 
 from ..data import read_table
 from ..workspace import Workspace
+from .background import in_background
 from .widgets import fill, label, simple_table
 
 PREVIEW_ROWS = 100
@@ -35,24 +36,13 @@ def describe(frame: pd.DataFrame) -> list[tuple[str, ...]]:
     return rows
 
 
-class _Read(QRunnable):
-    """Reads a file away from the window's thread, because a big one takes seconds."""
-
-    class Signals(QObject):
-        done = Signal(str, object)
-
-    def __init__(self, name: str, path: str):
-        super().__init__()
-        self.name, self.path, self.signals = name, path, self.Signals()
-
-    def run(self) -> None:
-        try:
-            frame = read_table(self.path)
-            result = {"rows": len(frame), "columns": describe(frame), "names": [str(c) for c in frame.columns],
-                      "first": [tuple("" if pd.isna(v) else str(v) for v in row) for row in frame.head(PREVIEW_ROWS).itertuples(index=False)]}
-        except Exception as e:  # any unreadable file is the user's to fix, so show why
-            result = {"error": f"{type(e).__name__}: {e}" if not isinstance(e, FileNotFoundError) else "The file is no longer there"}
-        self.signals.done.emit(self.name, result)
+def _look_at(path: str) -> dict:
+    try:
+        frame = read_table(path)
+    except FileNotFoundError:
+        raise FileNotFoundError("The file is no longer there") from None
+    return {"rows": len(frame), "columns": describe(frame), "names": [str(c) for c in frame.columns],
+            "first": [tuple("" if pd.isna(v) else str(v) for v in row) for row in frame.head(PREVIEW_ROWS).itertuples(index=False)]}
 
 
 class DataPage(QWidget):
@@ -63,7 +53,7 @@ class DataPage(QWidget):
         super().__init__()
         self._workspace = workspace
         self._read: dict[str, dict] = {}
-        self._jobs: dict[str, _Read] = {}
+        self._reading: set[str] = set()
 
         add = QPushButton("Add a data file…")
         add.clicked.connect(self.choose_file)
@@ -163,11 +153,10 @@ class DataPage(QWidget):
             self._about.setText(f"{path}\nReading…")
             fill(self._columns, [])
             fill(self._preview, [])
-            if name not in self._jobs:
-                job = self._jobs[name] = _Read(name, path)
-                job.setAutoDelete(False)
-                job.signals.done.connect(self._finished_reading)
-                QThreadPool.globalInstance().start(job)
+            if name not in self._reading:
+                self._reading.add(name)
+                in_background(lambda: _look_at(path), lambda found: self._finished_reading(name, found),
+                              lambda problem: self._finished_reading(name, {"error": problem}))
         elif "error" in result:
             self._tabs.hide()
             self._use.hide()
@@ -180,7 +169,7 @@ class DataPage(QWidget):
             fill(self._preview, result["first"])
 
     def _finished_reading(self, name: str, result: dict) -> None:
-        self._jobs.pop(name, None)
+        self._reading.discard(name)
         self._read[name] = result
         if name == self._current:
             self._show(name)

@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Iterable
 from pathlib import Path
 
 import psutil
@@ -70,7 +71,7 @@ class Workspace:
     def runs(self) -> list[RunRecord]:
         """Newest first."""
         found = [RunRecord(p) for p in self.runs_dir.iterdir() if (p / "run.json").exists()]
-        return sorted(found, key=lambda r: r.info["created"], reverse=True)
+        return sorted(found, key=lambda r: (r.info["created"], r.id), reverse=True)
 
     def create_run(self, recipe: str, settings: dict, name: str = "", parent: str = "",
                    repeats: int = 1) -> RunRecord:
@@ -86,6 +87,12 @@ class Workspace:
         write_json(folder / "run.json", {"name": name or recipe, "recipe": recipe, "settings": settings,
                                          "datasets": self.datasets, "parent": parent, "repeats": repeats, "created": time.time()})
         return RunRecord(folder)
+
+    def create_seeds(self, recipe: str, settings: dict, seeds: Iterable[int], name: str, parent: str = "", already: int = 0) -> list[RunRecord]:
+        """Queue the same settings once per seed. `already` is how many other seeds of it exist."""
+        seeds = list(seeds)
+        total = already + len(seeds)
+        return [self.create_run(recipe, settings | {"seed": seed}, name if total == 1 else f"{name}, seed {seed}", parent, total) for seed in seeds]
 
     def start(self, run: RunRecord) -> None:
         """Train a run in its own process, continuing from its last checkpoint if it has one."""

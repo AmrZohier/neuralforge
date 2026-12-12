@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, Q
                                QSpinBox, QVBoxLayout, QWidget)
 
 from ..data import read_table
-from ..recipe import Recipe, label_of
+from ..recipe import Recipe, applies, label_of
 from ..workspace import Workspace
 from .theme import theme
 from .widgets import colour, empty, label, scrolling
@@ -87,6 +87,8 @@ class NewRunPage(QWidget):
 
     def open(self, recipe: str = "", settings: dict | None = None, changes: dict | None = None, name: str = "", parent: str = "") -> None:
         """Show the form. `changes` replace `settings`, and the form says what they were before."""
+        if not recipe:  # the first one that can use what was given, such as a dataset
+            recipe = next((name for name, r in self._recipes.items() if set(settings or {"dataset": ""}) <= set(r.Settings.__dataclass_fields__)), "")
         index = max(self._recipe.findData(recipe), 0)
         self._recipe.blockSignals(True)
         self._recipe.setCurrentIndex(index)
@@ -104,6 +106,7 @@ class NewRunPage(QWidget):
         self._say("")
         empty(self._form)
         self._editors = {}
+        self._rows: dict[str, tuple[QWidget, ...]] = {}
         recipe = self._recipes[self._recipe.currentData()]
         self._about.setText(recipe.about)
         fields = dataclasses.fields(recipe.Settings)
@@ -132,7 +135,8 @@ class NewRunPage(QWidget):
                 editor.setAccessibleName(label_of(f))
                 grid.addWidget(caption, row, 0, Qt.AlignmentFlag.AlignTop)
                 grid.addWidget(editor, row, 1, Qt.AlignmentFlag.AlignTop)
-                about = QVBoxLayout()
+                about_box = QWidget()
+                about = QVBoxLayout(about_box)
                 about.setSpacing(2)
                 about.setContentsMargins(0, 4, 0, 0)
                 if f.name in changes and changes[f.name] != value:
@@ -141,9 +145,11 @@ class NewRunPage(QWidget):
                     about.addWidget(changed)
                 about.addWidget(label(f.metadata["help"], muted=True, wrap=True))
                 about.addStretch()
-                grid.addLayout(about, row, 2)
+                grid.addWidget(about_box, row, 2)
+                self._rows[f.name] = (caption, editor, about_box)
             self._form.addWidget(box)
         self._connect_columns(settings)
+        self._hide_unused(fields)
         # Once the new form has its layout: show the settings the hint changed, or start at the top.
         target = next((self._editors[name] for name in changes if name in self._editors), None)
         QTimer.singleShot(0, self, lambda: self._scroll.ensureWidgetVisible(target, 0, 200) if target
@@ -186,6 +192,18 @@ class NewRunPage(QWidget):
             editor.installEventFilter(self._wheel)
             editor.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         return editor
+
+    def _hide_unused(self, fields: tuple[dataclasses.Field, ...]) -> None:
+        """Show only the settings that matter for the choices made so far."""
+        def update() -> None:
+            values = self.values()
+            for f in fields:
+                for widget in self._rows[f.name]:
+                    widget.setVisible(applies(f, values))
+
+        for name in {f.metadata["only_if"][0] for f in fields if f.metadata["only_if"]}:
+            self._editors[name].currentIndexChanged.connect(update)
+        update()
 
     def _connect_columns(self, settings: dict) -> None:
         source = self._editors.get("dataset")
@@ -235,9 +253,7 @@ class NewRunPage(QWidget):
         if name in taken:
             name = next(n for i in itertools.count(2) if (n := f"{name} {i}") not in taken)
         repeats, first = self._repeats.value(), settings["seed"]
-        runs = [self._workspace.create_run(recipe.name, settings | {"seed": seed}, name if repeats == 1 else f"{name}, seed {seed}", self._parent, repeats)
-                for seed in range(first, first + repeats)]
-        self.created.emit(runs)
+        self.created.emit(self._workspace.create_seeds(recipe.name, settings, range(first, first + repeats), name, self._parent))
 
     def _say(self, problem: str) -> None:
         self._problem.setText(problem)

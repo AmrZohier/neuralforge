@@ -11,6 +11,7 @@ from torch.nn import functional as F
 
 from neuralforge import Recipe, Settings, Stage, setting
 from neuralforge.data import Batches
+from neuralforge.pictures import curve
 
 
 @dataclass
@@ -38,6 +39,9 @@ class Wave(Recipe):
             loss=lambda batch: {"loss": self.error(batch)},
             evaluate=lambda: {"val_loss": self.error(val)},
             reference={"val_loss": val[1].var().item()},  # always guessing the average; lets the hints spot a model that isn't learning
+            # What to show while it trains. pictures.py has maps, bars, grids, boards and more.
+            watch=lambda: [curve("The wave it has learned", val[0], val[1], self.model(val[0]),
+                                 about="Dots are examples it never learns from. The line is what the model answers.")],
         )
 
     def error(self, batch):
