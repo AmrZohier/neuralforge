@@ -1,0 +1,22 @@
+[project]
+name = "neuralforge-schemas"
+version = "0.1.0"
+description = "NeuralForge shared schemas and codegen"
+readme = "README.md"
+requires-python = ">=3.11"
+
+dependencies = [
+    "pydantic>=2.10.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "datamodel-code-generator>=0.26.0",
+]
+
+[build-system]
+requires = ["setuptools>=75.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["*"]

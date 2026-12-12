@@ -1,0 +1,527 @@
+{
+  "$defs": {
+    "CrashEvent": {
+      "properties": {
+        "job_id": {
+          "title": "Job Id",
+          "type": "string"
+        },
+        "error_message": {
+          "title": "Error Message",
+          "type": "string"
+        },
+        "traceback": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Traceback"
+        },
+        "timestamp": {
+          "title": "Timestamp",
+          "type": "string"
+        }
+      },
+      "required": [
+        "job_id",
+        "error_message",
+        "timestamp"
+      ],
+      "title": "CrashEvent",
+      "type": "object"
+    },
+    "DatasetMeta": {
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "format": {
+          "title": "Format",
+          "type": "string"
+        },
+        "num_samples": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Num Samples"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "path",
+        "format",
+        "created_at"
+      ],
+      "title": "DatasetMeta",
+      "type": "object"
+    },
+    "DiagnosticEvent": {
+      "properties": {
+        "job_id": {
+          "title": "Job Id",
+          "type": "string"
+        },
+        "step": {
+          "title": "Step",
+          "type": "integer"
+        },
+        "rule_id": {
+          "title": "Rule Id",
+          "type": "string"
+        },
+        "severity": {
+          "title": "Severity",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "suggestion": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Suggestion"
+        },
+        "context": {
+          "additionalProperties": true,
+          "default": {},
+          "title": "Context",
+          "type": "object"
+        },
+        "timestamp": {
+          "title": "Timestamp",
+          "type": "string"
+        }
+      },
+      "required": [
+        "job_id",
+        "step",
+        "rule_id",
+        "severity",
+        "message",
+        "timestamp"
+      ],
+      "title": "DiagnosticEvent",
+      "type": "object"
+    },
+    "JobRecord": {
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/JobState"
+        },
+        "config": {
+          "title": "Config"
+        },
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "updated_at": {
+          "title": "Updated At",
+          "type": "string"
+        },
+        "error_msg": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Msg"
+        },
+        "last_checkpoint_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Checkpoint Path"
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "config",
+        "created_at",
+        "updated_at"
+      ],
+      "title": "JobRecord",
+      "type": "object"
+    },
+    "JobState": {
+      "enum": [
+        "queued",
+        "running",
+        "paused",
+        "completed",
+        "failed",
+        "interrupted"
+      ],
+      "title": "JobState",
+      "type": "string"
+    },
+    "JobStateEvent": {
+      "properties": {
+        "job_id": {
+          "title": "Job Id",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/JobState"
+        },
+        "timestamp": {
+          "title": "Timestamp",
+          "type": "string"
+        }
+      },
+      "required": [
+        "job_id",
+        "status",
+        "timestamp"
+      ],
+      "title": "JobStateEvent",
+      "type": "object"
+    },
+    "MetricSnapshot": {
+      "properties": {
+        "job_id": {
+          "title": "Job Id",
+          "type": "string"
+        },
+        "step": {
+          "title": "Step",
+          "type": "integer"
+        },
+        "epoch": {
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "total_epochs": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Total Epochs"
+        },
+        "train_loss": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Train Loss"
+        },
+        "val_loss": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Val Loss"
+        },
+        "train_acc": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Train Acc"
+        },
+        "val_acc": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Val Acc"
+        },
+        "timestamp": {
+          "title": "Timestamp",
+          "type": "number"
+        }
+      },
+      "required": [
+        "job_id",
+        "step",
+        "epoch",
+        "timestamp"
+      ],
+      "title": "MetricSnapshot",
+      "type": "object"
+    },
+    "TrainingConfig": {
+      "beginner_visible_fields": [
+        "model_template",
+        "dataset_id",
+        "batch_size",
+        "epochs",
+        "learning_rate",
+        "optimizer"
+      ],
+      "properties": {
+        "model_template": {
+          "description": "ID of the model template to use",
+          "title": "Model Template",
+          "type": "string"
+        },
+        "dataset_id": {
+          "description": "ID of the dataset",
+          "title": "Dataset Id",
+          "type": "string"
+        },
+        "batch_size": {
+          "default": 32,
+          "description": "Training batch size",
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Batch Size",
+          "type": "integer"
+        },
+        "epochs": {
+          "default": 10,
+          "description": "Number of epochs to train",
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Epochs",
+          "type": "integer"
+        },
+        "learning_rate": {
+          "default": 0.001,
+          "description": "Initial learning rate",
+          "exclusiveMinimum": 0,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "optimizer": {
+          "default": "adam",
+          "description": "Optimizer algorithm (adam, sgd)",
+          "title": "Optimizer",
+          "type": "string"
+        },
+        "target_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Target column for training",
+          "title": "Target Column"
+        },
+        "normalization": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "none",
+          "description": "Normalization method",
+          "title": "Normalization"
+        },
+        "drop_columns": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": [],
+          "description": "Columns to drop",
+          "title": "Drop Columns"
+        },
+        "val_split": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 0.2,
+          "description": "Validation split ratio",
+          "title": "Val Split"
+        },
+        "hidden_layers": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Hidden layers configuration",
+          "title": "Hidden Layers"
+        },
+        "conv_layers": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Convolutional layers configuration",
+          "title": "Conv Layers"
+        },
+        "fc_layers": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Fully connected layers configuration",
+          "title": "Fc Layers"
+        },
+        "activation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "ReLU",
+          "description": "Activation function",
+          "title": "Activation"
+        },
+        "dropout": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 0.2,
+          "description": "Dropout rate",
+          "title": "Dropout"
+        },
+        "scheduler": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "LR scheduler",
+          "title": "Scheduler"
+        },
+        "early_stopping": {
+          "default": true,
+          "description": "Stop training when validation loss plateaus",
+          "title": "Early Stopping",
+          "type": "boolean"
+        },
+        "run_hpo": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": false,
+          "description": "Run Hyperparameter Optimization",
+          "title": "Run Hpo"
+        }
+      },
+      "required": [
+        "model_template",
+        "dataset_id"
+      ],
+      "title": "TrainingConfig",
+      "type": "object"
+    }
+  },
+  "title": "NeuralForgeSchemas"
+}
