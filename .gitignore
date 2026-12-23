@@ -8,11 +8,6 @@ __pycache__/
 .venv/
 .pytest_cache/
 
-# Old code's build output
-legacy/**/node_modules/
-legacy/**/dist/
-legacy/**/target/
-legacy/**/gen/
 *.egg-info/
 /checkpoints/
 

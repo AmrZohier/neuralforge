@@ -6,15 +6,25 @@ learns, explains it in plain words, and helps you turn the results into a paper.
 You describe what is special about a project (data, model, loss) in one small file called a **recipe**. NeuralForge does the rest:
 training loop, GPU, checkpoints, resume, early stopping, seeds, charts and hints.
 
+![Replaying a training: four mixed-up colours, one for each class, pull apart as the model learns](docs/images/watch.gif)
+
 ## Start
 
-1. Set it up once, in PowerShell. If you already have an environment with PyTorch, reuse it and skip a 3 GB download:
+You need Windows and Python 3.12 or newer. An NVIDIA graphics card makes training faster but isn't required.
+
+1. Get the code and set it up once, in PowerShell:
 
    ```powershell
-   .\setup.ps1 -TorchFrom E:\AI\venv
+   git clone https://github.com/AmrZohier/neuralforge.git
+   cd neuralforge
+   powershell -ExecutionPolicy Bypass -File setup.ps1
    ```
 
-   Without one, run `.\setup.ps1`.
+   If you already have an environment with PyTorch, reuse it and skip a 3 GB download:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File setup.ps1 -TorchFrom C:\path\to\environment
+   ```
 2. Double-click `NeuralForge.cmd`.
 3. Add your data, choose a model, and press **Start training**. Data is a CSV, TSV or Parquet file, or a folder of images with one
    folder inside it per class.
@@ -47,6 +57,10 @@ training loop, tests, settings and results. **Save as a project** writes it to a
 code** in a paper does the same for all the models the paper compares. The same seed gives the same scores as in the app.
 
 ## What it does
+
+| Compare models fairly | See how a training went |
+|---|---|
+| ![The Compare page: three models with three seeds each, and whether the gaps are more than luck](docs/images/compare.png) | ![The charts of one training, with the coach's notes beside them](docs/images/charts.png) |
 
 - **Shows the model learning.** **Watch** shows the model's answers on real examples, the map it draws of your data, what it
   mixes up, and which layers are still changing. It updates live, and you can replay the whole run afterwards.
@@ -103,7 +117,6 @@ before it.
 | `neuralforge/history.py`, `hints.py`, `coach.py` | Reading a run's measurements, what needs fixing, and what happened and why |
 | `neuralforge/app/` | The window |
 | `workspace/` | Your datasets list and runs (not in Git) |
-| `legacy/` | The earlier web version, kept for reference. Nothing uses it. |
 
 A run's folder holds `run.json` (what was asked), `status.json`, `metrics.jsonl` (everything measured), `watch.jsonl` (the pictures),
 `checkpoints/`, and `console.log` if you need to see an error in full. A paper is a folder in `workspace/papers/`.
